@@ -11,9 +11,11 @@
   import type { JobDone, JobEvent } from './lib/types'
 
   const FOLDER_KEY = 'outputFolder'
+  const SHOW_BROWSER_KEY = 'showBrowser'
 
   let urls = $state<string[]>([])
   let folder = $state('')
+  let showBrowser = $state(false)
   let running = $state(false)
   let cancelling = $state(false)
   let last = $state<JobEvent | null>(null)
@@ -24,6 +26,11 @@
 
   onMount(() => {
     loadFolder()
+    try {
+      showBrowser = localStorage.getItem(SHOW_BROWSER_KEY) === 'true'
+    } catch {
+      // Keep the default.
+    }
     const offEvent = EventsOn('job:event', (ev: JobEvent) => {
       last = ev
       if (ev.kind === 'saved' && ev.file) files = [...files, ev.file]
@@ -57,6 +64,14 @@
     }
   })
 
+  $effect(() => {
+    try {
+      localStorage.setItem(SHOW_BROWSER_KEY, String(showBrowser))
+    } catch {
+      // Remembering the setting is a convenience only.
+    }
+  })
+
   // Reload the viewer when the folder changes, after typing pauses.
   $effect(() => {
     if (!folder) return
@@ -77,7 +92,7 @@
     done = null
     last = null
     try {
-      await StartJob(urls, new main.JobOptions({ outputDir: folder, types: [] }))
+      await StartJob(urls, new main.JobOptions({ outputDir: folder, types: [], showBrowser }))
       running = true
     } catch (e) {
       error = String(e)
@@ -95,6 +110,10 @@
     <h1>Manga Downloader</h1>
     <UrlList bind:urls disabled={running} />
     <OutputPicker bind:folder disabled={running} />
+    <label class="check" title="Some sites ask you to confirm you are human. Show the window to do that by hand; it is remembered afterwards.">
+      <input type="checkbox" bind:checked={showBrowser} disabled={running} />
+      Show browser window
+    </label>
     <div class="actions">
       {#if running}
         <button class="wide" onclick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button>
@@ -145,6 +164,22 @@
 
   aside :global(.urls) {
     flex: 1;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: -12px;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .check input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
   }
 
   .actions {

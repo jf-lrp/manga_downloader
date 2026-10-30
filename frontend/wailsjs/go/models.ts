@@ -7,6 +7,7 @@ export namespace main {
 	    minHeight: number;
 	    types: string[];
 	    cssBackgrounds: boolean;
+	    showBrowser: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new JobOptions(source);
@@ -20,6 +21,7 @@ export namespace main {
 	        this.minHeight = source["minHeight"];
 	        this.types = source["types"];
 	        this.cssBackgrounds = source["cssBackgrounds"];
+	        this.showBrowser = source["showBrowser"];
 	    }
 	}
 

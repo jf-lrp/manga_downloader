@@ -13,9 +13,11 @@ import (
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"github.com/jf-lrp/manga_downloader/internal/browser"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 	"github.com/jf-lrp/manga_downloader/internal/job"
+	"github.com/jf-lrp/manga_downloader/internal/source"
 )
 
 // Events sent to the frontend while a job runs.
@@ -34,6 +36,9 @@ type JobOptions struct {
 	MinHeight      int      `json:"minHeight"`
 	Types          []string `json:"types"`
 	CSSBackgrounds bool     `json:"cssBackgrounds"`
+	// ShowBrowser shows the browser window for pages that need it, so a
+	// site's check can be passed by hand.
+	ShowBrowser bool `json:"showBrowser"`
 }
 
 // JobDone is sent with the job:done event when a job ends.
@@ -101,17 +106,27 @@ func (a *App) StartJob(urls []string, opts JobOptions) error {
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.cancel = cancel
 
-	j := job.NewStatic(job.Options{
-		OutputDir: opts.OutputDir,
-		MinBytes:  int64(opts.MinKB) * 1024,
-		MinWidth:  opts.MinWidth,
-		MinHeight: opts.MinHeight,
-		Types:     opts.Types,
-	}, fetch.New(requestTimeout), extract.Options{CSSBackgrounds: opts.CSSBackgrounds})
-	j.OnEvent = func(ev job.Event) { runtime.EventsEmit(a.ctx, jobEvent, ev) }
+	src := source.New(fetch.New(requestTimeout), source.Options{
+		Extract: extract.Options{CSSBackgrounds: opts.CSSBackgrounds},
+		Browser: browser.Options{Visible: opts.ShowBrowser, ProfileDir: browserProfileDir()},
+	})
+	j := &job.Job{
+		Opts: job.Options{
+			OutputDir: opts.OutputDir,
+			MinBytes:  int64(opts.MinKB) * 1024,
+			MinWidth:  opts.MinWidth,
+			MinHeight: opts.MinHeight,
+			Types:     opts.Types,
+		},
+		Discover: src.Discover,
+		Fetch:    src.Fetch,
+		Convert:  src.Convert,
+		OnEvent:  func(ev job.Event) { runtime.EventsEmit(a.ctx, jobEvent, ev) },
+	}
 
 	go func() {
 		res, err := j.Run(ctx, pages)
+		src.Close()
 		done := JobDone{Result: res, Cancelled: errors.Is(err, context.Canceled)}
 		if err != nil && !done.Cancelled {
 			done.Error = err.Error()
@@ -160,6 +175,16 @@ func normalizeURLs(lines []string) ([]string, error) {
 		return nil, errors.New("add at least one URL")
 	}
 	return pages, nil
+}
+
+// browserProfileDir keeps the browser's cookies between runs, so a site check
+// passed once is remembered. Empty falls back to a temporary profile.
+func browserProfileDir() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "manga_downloader", "browser")
 }
 
 // closestExistingDir walks up from dir until it finds a folder that exists.
