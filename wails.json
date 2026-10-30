@@ -12,7 +12,7 @@
   },
   "info": {
     "productName": "Manga Downloader",
-    "productVersion": "0.1.0",
+    "productVersion": "0.2.0",
     "comments": "Downloads manga pages from mangafire and comix in reading order"
   }
 }
