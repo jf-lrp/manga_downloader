@@ -1,0 +1,121 @@
+// Package fetch downloads pages and images over HTTP with browser-like
+// headers, timeouts and a shared cookie jar.
+package fetch
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"time"
+)
+
+// UserAgent matches a current Edge on Windows, since some image hosts refuse
+// requests that do not look like a browser.
+const UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0"
+
+const (
+	maxPageBytes  = 20 << 20
+	maxImageBytes = 100 << 20
+)
+
+// StatusError reports a response with a non-2xx status code.
+type StatusError struct {
+	Code int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("HTTP %d %s", e.Code, http.StatusText(e.Code))
+}
+
+// Image is a downloaded image body with its response metadata.
+type Image struct {
+	Data        []byte
+	ContentType string
+	// FinalURL is the URL after redirects.
+	FinalURL string
+}
+
+// Client fetches pages and images. It is safe for concurrent use.
+type Client struct {
+	http *http.Client
+}
+
+// New returns a Client whose requests time out after timeout. Redirects are
+// followed and cookies are kept between requests.
+func New(timeout time.Duration) *Client {
+	jar, _ := cookiejar.New(nil)
+	return &Client{http: &http.Client{Timeout: timeout, Jar: jar}}
+}
+
+// SetCookies adds cookies, for example from a browser session, for u.
+func (c *Client) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	c.http.Jar.SetCookies(u, cookies)
+}
+
+// Page returns the HTML of pageURL and the URL it ended up at after redirects.
+func (c *Client) Page(ctx context.Context, pageURL string) ([]byte, string, error) {
+	resp, err := c.get(ctx, pageURL, "", "text/html,application/xhtml+xml,*/*;q=0.8")
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	body, err := readLimited(resp.Body, maxPageBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	return body, resp.Request.URL.String(), nil
+}
+
+// Image downloads imageURL, sending referer as the Referer header when set.
+// It does not check the Content-Type; callers decide what counts as an image.
+func (c *Client) Image(ctx context.Context, imageURL, referer string) (Image, error) {
+	resp, err := c.get(ctx, imageURL, referer, "image/avif,image/webp,image/*,*/*;q=0.8")
+	if err != nil {
+		return Image{}, err
+	}
+	defer resp.Body.Close()
+	data, err := readLimited(resp.Body, maxImageBytes)
+	if err != nil {
+		return Image{}, err
+	}
+	return Image{
+		Data:        data,
+		ContentType: resp.Header.Get("Content-Type"),
+		FinalURL:    resp.Request.URL.String(),
+	}, nil
+}
+
+func (c *Client) get(ctx context.Context, rawURL, referer, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Accept", accept)
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		resp.Body.Close()
+		return nil, &StatusError{Code: resp.StatusCode}
+	}
+	return resp, nil
+}
+
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("response larger than %d MB", limit>>20)
+	}
+	return data, nil
+}
