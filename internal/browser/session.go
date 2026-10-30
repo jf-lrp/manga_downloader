@@ -15,8 +15,13 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// bodyWait bounds how long Images waits for image bodies still being read.
-const bodyWait = 10 * time.Second
+const (
+	// bodyWait bounds how long Images waits for image bodies still being read.
+	bodyWait = 10 * time.Second
+
+	windowWidth  = 1280
+	windowHeight = 900
+)
 
 // Options configures a browser session.
 type Options struct {
@@ -46,7 +51,8 @@ func Start(ctx context.Context, opts Options) (*Browser, error) {
 		}
 	}
 	allocOpts := slices.Clone(chromedp.DefaultExecAllocatorOptions[:])
-	allocOpts = append(allocOpts, chromedp.ExecPath(path))
+	// A fixed desktop size gives sites the same layout every run.
+	allocOpts = append(allocOpts, chromedp.ExecPath(path), chromedp.WindowSize(windowWidth, windowHeight))
 	if opts.ProfileDir != "" {
 		allocOpts = append(allocOpts, chromedp.UserDataDir(opts.ProfileDir))
 	}
