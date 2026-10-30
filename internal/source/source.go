@@ -87,10 +87,13 @@ func (s *Source) Convert(ctx context.Context, data []byte, ext string) ([]byte, 
 	return b.Convert(ctx, data, ext)
 }
 
-// Fetch returns an image the browser already received, or downloads it.
+// Fetch returns an image the browser already received, or downloads it. A
+// captured image is handed over once and then released, since each page
+// image is fetched once per run.
 func (s *Source) Fetch(ctx context.Context, imageURL, referer string) (fetch.Image, error) {
 	s.mu.Lock()
 	img, ok := s.captured[imageURL]
+	delete(s.captured, imageURL)
 	s.mu.Unlock()
 	if ok {
 		return fetch.Image{Data: img.Data, ContentType: img.ContentType, FinalURL: imageURL}, nil
@@ -139,9 +142,14 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 	if cookies, err := page.Cookies(); err == nil {
 		s.client.AddCookies(cookies)
 	}
+	// Keep only the page images; logos, avatars and the like the page also
+	// loaded are not needed.
+	images := page.Images()
 	s.mu.Lock()
-	for u, img := range page.Images() {
-		s.captured[u] = img
+	for _, u := range urls {
+		if img, ok := images[u]; ok {
+			s.captured[u] = img
+		}
 	}
 	s.mu.Unlock()
 	return urls, nil

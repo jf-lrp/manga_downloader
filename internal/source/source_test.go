@@ -89,6 +89,9 @@ func TestDiscoverFallsBackToBrowser(t *testing.T) {
 	if n := srv.hitsFor("/img/b.png"); n != 1 {
 		t.Errorf("image requested %d times, want once (by the browser only)", n)
 	}
+	if n := len(src.captured); n != 0 {
+		t.Errorf("%d captured images still held after being fetched", n)
+	}
 
 	// An image the browser never loaded is downloaded normally.
 	if _, err := src.Fetch(ctx, srv.URL+"/img/c.png", ""); err != nil || srv.hitsFor("/img/c.png") != 1 {
