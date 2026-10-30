@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fileURL, pageNumber } from '../lib/files'
+  import { pageNumber, thumbURL } from '../lib/files'
 
   let {
     files,
@@ -34,7 +34,7 @@
     <div class="grid" bind:this={grid} onscroll={onScroll}>
       {#each files as name, i (name)}
         <button class="tile" title={name} onclick={() => onopen?.(i)}>
-          <img src={fileURL(name)} alt={name} loading="lazy" decoding="async" />
+          <img src={thumbURL(name)} alt={name} loading="lazy" decoding="async" />
           <span class="num">{pageNumber(name) ?? i + 1}</span>
         </button>
       {/each}

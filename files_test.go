@@ -1,12 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/jf-lrp/manga_downloader/internal/thumbs"
 )
 
 func TestListImagesAndServe(t *testing.T) {
@@ -16,7 +22,7 @@ func TestListImagesAndServe(t *testing.T) {
 		"002.png":      "png-b",
 		"1000.jpg":     "jpg-c",
 		"001.webp":     "webp-a",
-		"notes.txt":      "text",
+		"notes.txt":    "text",
 		"003.png.part": "partial",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -71,5 +77,41 @@ func TestServeBeforeListing(t *testing.T) {
 	NewApp().files.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/001.png", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("code = %d, want 404", rec.Code)
+	}
+}
+
+func TestServeThumbnails(t *testing.T) {
+	dir := t.TempDir()
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewGray(image.Rect(0, 0, 1000, 1500)))
+	if err := os.WriteFile(filepath.Join(dir, "001.png"), buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "002.avif"), []byte("not decodable"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{files: &folderServer{thumbs: thumbs.New(t.TempDir())}}
+	if _, err := a.ListImages(dir); err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.files.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+
+	rec := get("/thumbs/001.png")
+	cfg, err := jpeg.DecodeConfig(rec.Body)
+	if rec.Code != http.StatusOK || err != nil || cfg.Width != thumbs.Width {
+		t.Errorf("thumbnail: %d, %v, width %d", rec.Code, err, cfg.Width)
+	}
+	if rec := get("/files/001.png"); rec.Body.Len() != buf.Len() {
+		t.Errorf("full image: %d bytes, want the original %d", rec.Body.Len(), buf.Len())
+	}
+	if rec := get("/thumbs/002.avif"); rec.Code != http.StatusOK || rec.Body.String() != "not decodable" {
+		t.Errorf("undecodable thumbnail should fall back to the original, got %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := get("/thumbs/..%5C001.png"); rec.Code != http.StatusNotFound {
+		t.Errorf("escaping name: %d, want 404", rec.Code)
 	}
 }

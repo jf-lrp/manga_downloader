@@ -18,6 +18,7 @@ import (
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 	"github.com/jf-lrp/manga_downloader/internal/job"
 	"github.com/jf-lrp/manga_downloader/internal/source"
+	"github.com/jf-lrp/manga_downloader/internal/thumbs"
 )
 
 // Events sent to the frontend while a job runs.
@@ -60,12 +61,19 @@ type App struct {
 }
 
 func NewApp() *App {
-	return &App{files: &folderServer{}}
+	files := &folderServer{}
+	if dir := cacheDir("thumbs"); dir != "" {
+		files.thumbs = thumbs.New(dir)
+	}
+	return &App{files: files}
 }
 
 // startup keeps the Wails context so later methods can call runtime functions.
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if a.files.thumbs != nil {
+		go a.files.thumbs.Prune()
+	}
 }
 
 // DefaultFolder returns the suggested output folder inside Downloads.
@@ -180,11 +188,17 @@ func normalizeURLs(lines []string) ([]string, error) {
 // browserProfileDir keeps the browser's cookies between runs, so a site check
 // passed once is remembered. Empty falls back to a temporary profile.
 func browserProfileDir() string {
+	return cacheDir("browser")
+}
+
+// cacheDir returns a folder for the app's cached data under the user's cache
+// folder (%LocalAppData% on Windows), or "" if there is none.
+func cacheDir(name string) string {
 	dir, err := os.UserCacheDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, "manga_downloader", "browser")
+	return filepath.Join(dir, "manga_downloader", name)
 }
 
 // closestExistingDir walks up from dir until it finds a folder that exists.
