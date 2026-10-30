@@ -26,8 +26,10 @@ var (
 
 // Options controls what Images collects.
 type Options struct {
-	// Scope is a CSS selector; only images inside its first match are
-	// returned. Empty means the whole document.
+	// Scope is a CSS selector; only images inside its matches are returned,
+	// in document order. Matching each page slot of a reader leaves out
+	// anything else inside the reader, such as comments. Empty means the
+	// whole document.
 	Scope string
 	// CSSBackgrounds also collects background images from style attributes
 	// and <style> blocks. They are mostly decoration, so it is off by default.
@@ -51,10 +53,10 @@ func Images(r io.Reader, pageURL string, opts Options) ([]string, error) {
 		}
 	}
 
-	root := doc.Selection
+	roots := doc.Selection
 	if opts.Scope != "" {
-		root = doc.Find(opts.Scope).First()
-		if root.Length() == 0 {
+		roots = doc.Find(opts.Scope)
+		if roots.Length() == 0 {
 			return nil, fmt.Errorf("no element matches %q", opts.Scope)
 		}
 	}
@@ -78,8 +80,10 @@ func Images(r io.Reader, pageURL string, opts Options) ([]string, error) {
 			refs = append(refs, backgroundURLs(style)...)
 		}
 	}
-	visit(0, root)
-	root.Find("*").Each(visit)
+	roots.Each(func(_ int, root *goquery.Selection) {
+		visit(0, root)
+		root.Find("*").Each(visit)
+	})
 
 	urls := make([]string, 0, len(refs))
 	for _, ref := range refs {

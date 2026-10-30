@@ -89,6 +89,21 @@ func TestImagesScope(t *testing.T) {
 	}
 }
 
+func TestImagesScopeMatchesEverySlot(t *testing.T) {
+	html := `<main><div class="slot"><img src="p1.jpg"></div>
+		<div class="slot"><img src="p2.jpg"></div>
+		<section class="comments"><img src="avatar.png"></section>
+		<div class="slot"><img src="p3.jpg"></div></main>`
+	want := []string{
+		"https://site.test/manga/ch1/p1.jpg",
+		"https://site.test/manga/ch1/p2.jpg",
+		"https://site.test/manga/ch1/p3.jpg",
+	}
+	if got := images(t, html, Options{Scope: ".slot"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestPickLargest(t *testing.T) {
 	tests := map[string]string{
 		"":                                    "",
