@@ -20,6 +20,10 @@ const UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 
 const (
 	maxPageBytes  = 20 << 20
 	maxImageBytes = 100 << 20
+
+	// idlePerHost keeps a connection open for each parallel download to the
+	// same host; Go's default of 2 made the others reconnect every time.
+	idlePerHost = 8
 )
 
 // StatusError reports a response with a non-2xx status code.
@@ -48,7 +52,9 @@ type Client struct {
 // followed and cookies are kept between requests.
 func New(timeout time.Duration) *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{http: &http.Client{Timeout: timeout, Jar: jar}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = idlePerHost
+	return &Client{http: &http.Client{Timeout: timeout, Jar: jar, Transport: transport}}
 }
 
 // AddCookies adds cookies that carry their own Domain, such as those read

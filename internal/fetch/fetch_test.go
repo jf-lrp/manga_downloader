@@ -3,8 +3,10 @@ package fetch
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -109,5 +111,42 @@ func TestAddCookies(t *testing.T) {
 	img, err := c.Image(context.Background(), srv.URL+"/img", "")
 	if err != nil || string(img.Data) != "ok" {
 		t.Fatalf("Image = %q, %v; want the browser cookie sent", img.Data, err)
+	}
+}
+
+func TestParallelDownloadsReuseConnections(t *testing.T) {
+	var mu sync.Mutex
+	opened := 0
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(20 * time.Millisecond)
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte("png"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			mu.Lock()
+			opened++
+			mu.Unlock()
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c := New(5 * time.Second)
+	for range 3 {
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, err := c.Image(context.Background(), srv.URL+"/img", ""); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+	if opened > 4 {
+		t.Errorf("opened %d connections for 3 rounds of 4 parallel downloads, want 4", opened)
 	}
 }
