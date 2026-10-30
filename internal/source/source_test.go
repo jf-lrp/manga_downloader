@@ -1,0 +1,94 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jf-lrp/manga_downloader/internal/browser"
+	"github.com/jf-lrp/manga_downloader/internal/fetch"
+)
+
+type site struct {
+	*httptest.Server
+	mu   sync.Mutex
+	hits map[string]int
+}
+
+func newSite(t *testing.T) *site {
+	t.Helper()
+	s := &site{hits: make(map[string]int)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/static.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<img src="/img/a.png">`))
+	})
+	mux.HandleFunc("/scripted.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<body><script>
+			const img = document.createElement('img'); img.src = '/img/b.png'; document.body.append(img)
+		</script></body>`))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.hits[r.URL.Path]++
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`))
+	})
+	s.Server = httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *site) hitsFor(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[path]
+}
+
+func TestDiscoverStaticPageSkipsBrowser(t *testing.T) {
+	srv := newSite(t)
+	src := New(fetch.New(5*time.Second), Options{})
+	defer src.Close()
+
+	urls, err := src.Discover(context.Background(), srv.URL+"/static.html")
+	if want := []string{srv.URL + "/img/a.png"}; err != nil || !reflect.DeepEqual(urls, want) {
+		t.Fatalf("Discover = %q, %v; want %q", urls, err, want)
+	}
+	if src.browser != nil {
+		t.Error("the browser started for a page that plain HTML handles")
+	}
+}
+
+func TestDiscoverFallsBackToBrowser(t *testing.T) {
+	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
+		t.Skip("no browser installed on this machine")
+	}
+	srv := newSite(t)
+	src := New(fetch.New(5*time.Second), Options{})
+	defer src.Close()
+	ctx := context.Background()
+
+	urls, err := src.Discover(ctx, srv.URL+"/scripted.html")
+	want := srv.URL + "/img/b.png"
+	if err != nil || !reflect.DeepEqual(urls, []string{want}) {
+		t.Fatalf("Discover = %q, %v; want [%s]", urls, err, want)
+	}
+
+	img, err := src.Fetch(ctx, want, srv.URL+"/scripted.html")
+	if err != nil || len(img.Data) == 0 || img.ContentType != "image/svg+xml" {
+		t.Fatalf("Fetch = %+v, %v", img, err)
+	}
+	if n := srv.hitsFor("/img/b.png"); n != 1 {
+		t.Errorf("image requested %d times, want once (by the browser only)", n)
+	}
+
+	// An image the browser never loaded is downloaded normally.
+	if _, err := src.Fetch(ctx, srv.URL+"/img/c.png", ""); err != nil || srv.hitsFor("/img/c.png") != 1 {
+		t.Errorf("uncaptured Fetch: %v, hits %d", err, srv.hitsFor("/img/c.png"))
+	}
+}

@@ -1,0 +1,155 @@
+// Package source reads pages for a job: with plain HTTP when that works, and
+// with the browser when the site needs it or the plain HTML shows no images.
+package source
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/jf-lrp/manga_downloader/internal/browser"
+	"github.com/jf-lrp/manga_downloader/internal/extract"
+	"github.com/jf-lrp/manga_downloader/internal/fetch"
+	"github.com/jf-lrp/manga_downloader/internal/sites"
+)
+
+// Options configures a Source.
+type Options struct {
+	Extract extract.Options
+	Browser browser.Options
+}
+
+// Source implements job discovery and fetching. The browser starts only when
+// a page needs it and is shared by the rest of the run.
+type Source struct {
+	client *fetch.Client
+	opts   Options
+
+	mu       sync.Mutex
+	browser  *browser.Browser
+	captured map[string]browser.Captured
+}
+
+func New(client *fetch.Client, opts Options) *Source {
+	return &Source{client: client, opts: opts, captured: make(map[string]browser.Captured)}
+}
+
+// Close stops the browser if one was started.
+func (s *Source) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.browser != nil {
+		s.browser.Close()
+		s.browser = nil
+	}
+}
+
+// Discover returns the image URLs of pageURL in page order.
+func (s *Source) Discover(ctx context.Context, pageURL string) ([]string, error) {
+	adapter := sites.For(pageURL)
+	if adapter.NeedsBrowser() {
+		return s.discoverInBrowser(ctx, pageURL, adapter)
+	}
+	urls, err := s.discoverStatic(ctx, pageURL, adapter)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// Pages that build their images with JavaScript, or that refuse plain
+	// requests, often still work in the browser.
+	if err != nil || len(urls) == 0 {
+		browserURLs, browserErr := s.discoverInBrowser(ctx, pageURL, adapter)
+		if browserErr == nil {
+			return browserURLs, nil
+		}
+		if err == nil {
+			return nil, browserErr
+		}
+		return nil, fmt.Errorf("%w (in the browser: %v)", err, browserErr)
+	}
+	return urls, nil
+}
+
+// Fetch returns an image the browser already received, or downloads it.
+func (s *Source) Fetch(ctx context.Context, imageURL, referer string) (fetch.Image, error) {
+	s.mu.Lock()
+	img, ok := s.captured[imageURL]
+	s.mu.Unlock()
+	if ok {
+		return fetch.Image{Data: img.Data, ContentType: img.ContentType, FinalURL: imageURL}, nil
+	}
+	return s.client.Image(ctx, imageURL, referer)
+}
+
+func (s *Source) extractOptions(adapter sites.Adapter) extract.Options {
+	opts := s.opts.Extract
+	opts.Scope = adapter.Container()
+	return opts
+}
+
+func (s *Source) discoverStatic(ctx context.Context, pageURL string, adapter sites.Adapter) ([]string, error) {
+	body, finalURL, err := s.client.Page(ctx, pageURL)
+	if err != nil {
+		return nil, err
+	}
+	return extract.Images(bytes.NewReader(body), finalURL, s.extractOptions(adapter))
+}
+
+func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter sites.Adapter) ([]string, error) {
+	b, err := s.startBrowser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	page, err := b.Open(ctx, pageURL)
+	if err != nil {
+		return nil, err
+	}
+	defer page.Close()
+
+	if err := adapter.LoadAll(ctx, page); err != nil {
+		return nil, fmt.Errorf("%s: %w", adapter.Name(), err)
+	}
+	html, err := page.HTML()
+	if err != nil {
+		return nil, err
+	}
+	finalURL, err := page.URL()
+	if err != nil {
+		return nil, err
+	}
+	urls, err := extract.Images(strings.NewReader(html), finalURL, s.extractOptions(adapter))
+	if err != nil {
+		return nil, err
+	}
+
+	// Images the page did not load itself are downloaded with the browser's
+	// cookies, which can include a site check's clearance.
+	if cookies, err := page.Cookies(); err == nil {
+		s.client.AddCookies(cookies)
+	}
+	s.mu.Lock()
+	for u, img := range page.Images() {
+		s.captured[u] = img
+	}
+	s.mu.Unlock()
+	return urls, nil
+}
+
+func (s *Source) startBrowser(ctx context.Context) (*browser.Browser, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.browser != nil {
+		return s.browser, nil
+	}
+	b, err := browser.Start(ctx, s.opts.Browser)
+	if errors.Is(err, browser.ErrNotFound) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("start the browser: %w", err)
+	}
+	s.browser = b
+	return b, nil
+}
