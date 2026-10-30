@@ -20,8 +20,8 @@ type Adapter interface {
 	// NeedsBrowser reports whether the site only shows its images after
 	// running JavaScript, so a plain HTML fetch cannot work.
 	NeedsBrowser() bool
-	// Container is a CSS selector for the reader area that holds the page
-	// images, or "" for the whole page.
+	// Container is a CSS selector for the elements that hold the page
+	// images, read in document order, or "" for the whole page.
 	Container() string
 	// LoadAll makes an opened page load every image, for example by
 	// scrolling or stepping through a paged reader.
