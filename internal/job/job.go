@@ -9,9 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,9 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/webp"
-
+	"github.com/jf-lrp/manga_downloader/internal/convert"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 	"github.com/jf-lrp/manga_downloader/internal/naming"
@@ -48,6 +43,9 @@ type Discoverer func(ctx context.Context, pageURL string) ([]string, error)
 // Fetcher downloads one image.
 type Fetcher func(ctx context.Context, imageURL, referer string) (fetch.Image, error)
 
+// Converter re-encodes image data as the file type ext, such as "jpg".
+type Converter func(data []byte, ext string) ([]byte, error)
+
 // EventKind says what an Event reports.
 type EventKind string
 
@@ -56,17 +54,19 @@ const (
 	Saved       EventKind = "saved"
 	Skipped     EventKind = "skipped"
 	Failed      EventKind = "failed"
+	Converted   EventKind = "converted"
 )
 
 // Event reports progress. Done and Total count pages while discovering and
-// images afterwards.
+// images afterwards. A Converted event replaces the file Previous with File.
 type Event struct {
-	Kind   EventKind `json:"kind"`
-	Done   int       `json:"done"`
-	Total  int       `json:"total"`
-	URL    string    `json:"url"`
-	File   string    `json:"file,omitempty"`
-	Reason string    `json:"reason,omitempty"`
+	Kind     EventKind `json:"kind"`
+	Done     int       `json:"done"`
+	Total    int       `json:"total"`
+	URL      string    `json:"url"`
+	File     string    `json:"file,omitempty"`
+	Previous string    `json:"previous,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
 }
 
 // Problem is an image or page that was skipped or failed, with the reason.
@@ -84,15 +84,20 @@ type Result struct {
 	// Unmeasured counts kept images whose pixel size could not be read (for
 	// example AVIF), so the minimum width and height did not apply to them.
 	Unmeasured int `json:"unmeasured"`
+	// NotConverted lists saved files left in their original type because
+	// they could not be converted to the run's common type.
+	NotConverted []Problem `json:"notConverted"`
 }
 
-// Job holds what a run needs. Discover and Fetch are swappable so browser
-// rendering can replace plain HTTP.
+// Job holds what a run needs. Discover, Fetch and Convert are swappable so
+// the browser can replace plain HTTP and Go's encoders.
 type Job struct {
 	Opts     Options
 	Discover Discoverer
 	Fetch    Fetcher
-	OnEvent  func(Event)
+	// Convert unifies a run's file types. Nil leaves files as downloaded.
+	Convert Converter
+	OnEvent func(Event)
 }
 
 // NewStatic returns a Job that reads pages as plain HTML.
@@ -106,7 +111,8 @@ func NewStatic(opts Options, client *fetch.Client, extractOpts extract.Options) 
 			}
 			return extract.Images(bytes.NewReader(body), finalURL, extractOpts)
 		},
-		Fetch: client.Image,
+		Fetch:   client.Image,
+		Convert: convert.To,
 	}
 }
 
@@ -193,7 +199,68 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 			j.emit(ev)
 		}
 	}
-	return res, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	j.unify(opts.OutputDir, &res)
+	return res, nil
+}
+
+// unify converts saved files whose type differs from the run's most common
+// type, so one run ends up with a single file type. Conversion happens after
+// downloading so files can still be written in order as they arrive.
+func (j *Job) unify(dir string, res *Result) {
+	if j.Convert == nil {
+		return
+	}
+	target := commonExt(res.Saved)
+	for i, name := range res.Saved {
+		ext := fileExt(name)
+		if ext == target {
+			continue
+		}
+		renamed := strings.TrimSuffix(name, ext) + target
+		if err := j.convertFile(dir, name, renamed, target); err != nil {
+			res.NotConverted = append(res.NotConverted, Problem{name, err.Error()})
+			continue
+		}
+		res.Saved[i] = renamed
+		j.emit(Event{Kind: Converted, Done: i + 1, Total: len(res.Saved), File: renamed, Previous: name})
+	}
+}
+
+func (j *Job) convertFile(dir, from, to, ext string) error {
+	data, err := os.ReadFile(filepath.Join(dir, from))
+	if err != nil {
+		return err
+	}
+	out, err := j.Convert(data, ext)
+	if err != nil {
+		return err
+	}
+	if err := writeFile(dir, to, out); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(dir, from))
+}
+
+// commonExt returns the most frequent extension among names; on a tie the
+// one that reached the top count first wins.
+func commonExt(names []string) string {
+	counts := make(map[string]int)
+	best := ""
+	for _, name := range names {
+		ext := fileExt(name)
+		counts[ext]++
+		if counts[ext] > counts[best] {
+			best = ext
+		}
+	}
+	return best
+}
+
+func fileExt(name string) string {
+	return strings.TrimPrefix(filepath.Ext(name), ".")
 }
 
 // collect gathers image URLs page by page, dropping any already seen on an

@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -24,6 +26,12 @@ func pngOf(w, h int) []byte {
 	return buf.Bytes()
 }
 
+func jpegOf(w, h int) []byte {
+	var buf bytes.Buffer
+	jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h)), nil)
+	return buf.Bytes()
+}
+
 // newSite serves two chapter pages. The first image is slow so downloads
 // finish out of order.
 func newSite(t *testing.T) *httptest.Server {
@@ -32,7 +40,8 @@ func newSite(t *testing.T) *httptest.Server {
 	pages := map[string]string{
 		"/ch1.html": `<img src="/img/p1.png"><img src="/img/icon.png"><img src="/img/missing.png">
 			<img src="/img/p1.png"><img src="/img/html.png"><img data-src="/img/moved">`,
-		"/ch2.html": `<img src="/img/p1.png"><img src="/img/octet"><img src="/img/p3.png">`,
+		"/ch2.html":   `<img src="/img/p1.png"><img src="/img/octet"><img src="/img/p3.png">`,
+		"/mixed.html": `<img src="/img/p3.png"><img src="/img/photo.jpg"><img src="/img/octet">`,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +68,7 @@ func newSite(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("/img/octet", serve("application/octet-stream", page, 0))
 	mux.HandleFunc("/img/p3.png", serve("image/png", page, 0))
+	mux.HandleFunc("/img/photo.jpg", serve("image/jpeg", jpegOf(300, 400), 0))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -184,5 +194,43 @@ func TestRunCancel(t *testing.T) {
 	}
 	if len(res.Saved) != 0 || len(res.Failed) != 0 {
 		t.Errorf("cancelled run reported %+v", res)
+	}
+}
+
+func TestRunConvertsToCommonType(t *testing.T) {
+	srv := newSite(t)
+	dir := t.TempDir()
+	res, events := run(t, srv, Options{OutputDir: dir}, "/mixed.html")
+
+	want := []string{"001_p3.png", "002_photo.png", "003_octet.png"}
+	if !reflect.DeepEqual(res.Saved, want) {
+		t.Errorf("Saved = %q, want %q", res.Saved, want)
+	}
+	if got := listDir(t, dir); !reflect.DeepEqual(got, want) {
+		t.Errorf("folder = %q, want %q", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "002_photo.png"))
+	if err != nil || http.DetectContentType(data) != "image/png" {
+		t.Errorf("002_photo.png is not a PNG (err %v)", err)
+	}
+	last := events[len(events)-1]
+	if last.Kind != Converted || last.Previous != "002_photo.jpg" || last.File != "002_photo.png" {
+		t.Errorf("last event = %+v, want a conversion of 002_photo.jpg", last)
+	}
+}
+
+func TestRunReportsUnconvertible(t *testing.T) {
+	srv := newSite(t)
+	j := NewStatic(Options{OutputDir: t.TempDir()}, fetch.New(5*time.Second), extract.Options{})
+	j.Convert = func([]byte, string) ([]byte, error) { return nil, fmt.Errorf("no converter") }
+	res, err := j.Run(context.Background(), []string{srv.URL + "/mixed.html"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotConverted) != 1 || res.NotConverted[0].URL != "002_photo.jpg" {
+		t.Errorf("NotConverted = %+v", res.NotConverted)
+	}
+	if res.Saved[1] != "002_photo.jpg" {
+		t.Errorf("Saved = %q, want the original file kept", res.Saved)
 	}
 }
