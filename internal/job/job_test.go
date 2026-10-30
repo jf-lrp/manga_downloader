@@ -107,7 +107,7 @@ func TestRunOrdersAcrossPages(t *testing.T) {
 	dir := t.TempDir()
 	res, events := run(t, srv, Options{OutputDir: dir}, "/ch1.html", "/ch2.html")
 
-	want := []string{"001_p1.png", "002_icon.png", "003_moved.png", "004_octet.png", "005_p3.png"}
+	want := []string{"001.png", "002.png", "003.png", "004.png", "005.png"}
 	if !reflect.DeepEqual(res.Saved, want) {
 		t.Errorf("Saved = %q, want %q", res.Saved, want)
 	}
@@ -140,7 +140,7 @@ func TestRunContinuesNumbering(t *testing.T) {
 	dir := t.TempDir()
 	run(t, srv, Options{OutputDir: dir}, "/ch2.html")
 	res, _ := run(t, srv, Options{OutputDir: dir}, "/ch2.html")
-	want := []string{"004_p1.png", "005_octet.png", "006_p3.png"}
+	want := []string{"004.png", "005.png", "006.png"}
 	if !reflect.DeepEqual(res.Saved, want) {
 		t.Errorf("second run Saved = %q, want %q", res.Saved, want)
 	}
@@ -153,8 +153,8 @@ func TestRunFilters(t *testing.T) {
 		opts Options
 		want []string
 	}{
-		{"min dimensions", Options{MinWidth: 100, MinHeight: 100}, []string{"001_p1.png", "002_moved.png"}},
-		{"min bytes", Options{MinBytes: 1000}, []string{"001_p1.png", "002_moved.png"}},
+		{"min dimensions", Options{MinWidth: 100, MinHeight: 100}, []string{"001.png", "002.png"}},
+		{"min bytes", Options{MinBytes: 1000}, []string{"001.png", "002.png"}},
 		{"types", Options{Types: []string{"JPEG", ".webp"}}, nil},
 	}
 	for _, tt := range tests {
@@ -202,20 +202,20 @@ func TestRunConvertsToCommonType(t *testing.T) {
 	dir := t.TempDir()
 	res, events := run(t, srv, Options{OutputDir: dir}, "/mixed.html")
 
-	want := []string{"001_p3.png", "002_photo.png", "003_octet.png"}
+	want := []string{"001.png", "002.png", "003.png"}
 	if !reflect.DeepEqual(res.Saved, want) {
 		t.Errorf("Saved = %q, want %q", res.Saved, want)
 	}
 	if got := listDir(t, dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("folder = %q, want %q", got, want)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "002_photo.png"))
+	data, err := os.ReadFile(filepath.Join(dir, "002.png"))
 	if err != nil || http.DetectContentType(data) != "image/png" {
-		t.Errorf("002_photo.png is not a PNG (err %v)", err)
+		t.Errorf("002.png is not a PNG (err %v)", err)
 	}
 	last := events[len(events)-1]
-	if last.Kind != Converted || last.Previous != "002_photo.jpg" || last.File != "002_photo.png" {
-		t.Errorf("last event = %+v, want a conversion of 002_photo.jpg", last)
+	if last.Kind != Converted || last.Previous != "002.jpg" || last.File != "002.png" {
+		t.Errorf("last event = %+v, want a conversion of 002.jpg", last)
 	}
 }
 
@@ -227,10 +227,10 @@ func TestRunReportsUnconvertible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.NotConverted) != 1 || res.NotConverted[0].URL != "002_photo.jpg" {
+	if len(res.NotConverted) != 1 || res.NotConverted[0].URL != "002.jpg" {
 		t.Errorf("NotConverted = %+v", res.NotConverted)
 	}
-	if res.Saved[1] != "002_photo.jpg" {
+	if res.Saved[1] != "002.jpg" {
 		t.Errorf("Saved = %q, want the original file kept", res.Saved)
 	}
 }

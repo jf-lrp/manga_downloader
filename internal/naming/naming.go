@@ -1,4 +1,4 @@
-// Package naming builds ordered file names like "003_page.jpg" and finds where
+// Package naming builds ordered file names like "003.jpg" and finds where
 // numbering should continue in an existing folder.
 package naming
 
@@ -15,15 +15,12 @@ import (
 	"strings"
 )
 
-const (
-	minWidth     = 3
-	maxStemRunes = 60
-	fallbackStem = "image"
-)
+const minWidth = 3
 
 var (
-	unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
-	indexPrefix = regexp.MustCompile(`^(\d+)_`)
+	// indexPrefix matches "003.jpg" and the "003_name.jpg" names of earlier
+	// versions, so numbering continues across both.
+	indexPrefix = regexp.MustCompile(`^(\d+)[._]`)
 	extByType   = map[string]string{
 		"image/jpeg":               "jpg",
 		"image/jpg":                "jpg",
@@ -72,41 +69,19 @@ func ExtFromURL(rawURL string) string {
 	return knownExts[strings.ToLower(ext)]
 }
 
-// SanitizeStem returns a filesystem-safe name taken from the last path segment
-// of the URL, without its extension.
-func SanitizeStem(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return fallbackStem
-	}
-	base := path.Base(u.Path)
-	if unescaped, err := url.PathUnescape(base); err == nil {
-		base = unescaped
-	}
-	base = strings.TrimSuffix(base, path.Ext(base))
-	stem := strings.Trim(unsafeChars.ReplaceAllString(base, "_"), "._-")
-	if runes := []rune(stem); len(runes) > maxStemRunes {
-		stem = strings.TrimRight(string(runes[:maxStemRunes]), "._-")
-	}
-	if stem == "" {
-		return fallbackStem
-	}
-	return stem
-}
-
 // PadWidth returns how many digits to zero-pad to so that every index up to
 // last sorts correctly, with a minimum of three.
 func PadWidth(last int) int {
 	return max(minWidth, len(strconv.Itoa(last)))
 }
 
-// BuildName formats an ordered file name such as "003_page.jpg".
-func BuildName(index, width int, stem, ext string) string {
-	return fmt.Sprintf("%0*d_%s.%s", width, index, stem, ext)
+// BuildName formats an ordered file name such as "003.jpg".
+func BuildName(index, width int, ext string) string {
+	return fmt.Sprintf("%0*d.%s", width, index, ext)
 }
 
-// NextIndex returns the index after the highest "NNN_" prefix among names,
-// or 1 if none has one.
+// NextIndex returns the index after the highest numbered name, or 1 if none
+// is numbered.
 func NextIndex(names []string) int {
 	highest := 0
 	for _, name := range names {
@@ -117,7 +92,8 @@ func NextIndex(names []string) int {
 	return highest + 1
 }
 
-// Index returns the number in a name's "NNN_" prefix.
+// Index returns the number a name starts with, as in "003.jpg" or
+// "003_page.jpg".
 func Index(name string) (int, bool) {
 	m := indexPrefix.FindStringSubmatch(name)
 	if m == nil {
@@ -127,8 +103,8 @@ func Index(name string) (int, bool) {
 	return n, err == nil
 }
 
-// SortByIndex orders names by their "NNN_" number, so 1000_x follows 999_y
-// even though it sorts first as text. Names without a number go last.
+// SortByIndex orders names by their number, so 1000.jpg follows 999.jpg even
+// though it sorts first as text. Names without a number go last.
 func SortByIndex(names []string) {
 	slices.SortStableFunc(names, func(a, b string) int {
 		ia, okA := Index(a)

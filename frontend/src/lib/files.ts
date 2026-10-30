@@ -3,8 +3,8 @@ export function fileURL(name: string): string {
   return `/files/${encodeURIComponent(name)}`
 }
 
-// pageNumber reads the "NNN_" prefix of a saved file name.
+// pageNumber reads the number a saved file name starts with, as in "003.jpg".
 export function pageNumber(name: string): number | null {
-  const m = /^(\d+)_/.exec(name)
+  const m = /^(\d+)[._]/.exec(name)
   return m ? Number(m[1]) : null
 }

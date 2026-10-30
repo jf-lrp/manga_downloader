@@ -180,7 +180,7 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 			case skip != "":
 				ev.Kind, ev.Reason = Skipped, skip
 			default:
-				name := naming.BuildName(next, width, naming.SanitizeStem(ev.URL), ext)
+				name := naming.BuildName(next, width, ext)
 				if err := writeFile(opts.OutputDir, name, o.img.Data); err != nil {
 					ev.Kind, ev.Reason = Failed, "save: "+err.Error()
 					break

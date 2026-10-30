@@ -54,34 +54,18 @@ func TestExtFromURL(t *testing.T) {
 	}
 }
 
-func TestSanitizeStem(t *testing.T) {
-	tests := map[string]string{
-		"https://cdn.x/ch1/01.jpg":                "01",
-		"https://cdn.x/ch1/page%20one%21.png?x=1": "page_one",
-		"https://cdn.x/ch1/a:b*c?.webp":           "a_b_c",
-		"https://cdn.x/":                          "image",
-		"https://cdn.x/....jpg":                   "image",
-		"https://cdn.x/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-	}
-	for in, want := range tests {
-		if got := SanitizeStem(in); got != want {
-			t.Errorf("SanitizeStem(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestPadWidthAndBuildName(t *testing.T) {
 	tests := []struct {
 		index, last int
 		want        string
 	}{
-		{3, 12, "003_p.jpg"},
-		{3, 999, "003_p.jpg"},
-		{3, 1000, "0003_p.jpg"},
-		{12345, 12345, "12345_p.jpg"},
+		{3, 12, "003.jpg"},
+		{3, 999, "003.jpg"},
+		{3, 1000, "0003.jpg"},
+		{12345, 12345, "12345.jpg"},
 	}
 	for _, tt := range tests {
-		if got := BuildName(tt.index, PadWidth(tt.last), "p", "jpg"); got != tt.want {
+		if got := BuildName(tt.index, PadWidth(tt.last), "jpg"); got != tt.want {
 			t.Errorf("BuildName(%d, last=%d) = %q, want %q", tt.index, tt.last, got, tt.want)
 		}
 	}
@@ -96,7 +80,9 @@ func TestNextIndex(t *testing.T) {
 		{[]string{"cover.jpg", "notes.txt"}, 1},
 		{[]string{"001_a.jpg", "014_b.png", "002_c.jpg"}, 15},
 		{[]string{"0999_a.jpg", "12_b.jpg"}, 1000},
+		{[]string{"003.jpg", "008.webp", "005_old-style.jpg"}, 9},
 		{[]string{"7.jpg", "8_x.jpg"}, 9},
+		{[]string{"v2.jpg", "x_1.jpg", "3x.jpg"}, 1},
 	}
 	for _, tt := range tests {
 		if got := NextIndex(tt.names); got != tt.want {

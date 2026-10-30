@@ -13,11 +13,11 @@ func TestListImagesAndServe(t *testing.T) {
 	dir := t.TempDir()
 	parent := filepath.Dir(dir)
 	for name, body := range map[string]string{
-		"002_b.png":      "png-b",
-		"1000_c.jpg":     "jpg-c",
-		"001_a.webp":     "webp-a",
+		"002.png":      "png-b",
+		"1000.jpg":     "jpg-c",
+		"001.webp":     "webp-a",
 		"notes.txt":      "text",
-		"003_d.png.part": "partial",
+		"003.png.part": "partial",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -33,7 +33,7 @@ func TestListImagesAndServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"001_a.webp", "002_b.png", "1000_c.jpg"}; !reflect.DeepEqual(names, want) {
+	if want := []string{"001.webp", "002.png", "1000.jpg"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("ListImages = %q, want %q", names, want)
 	}
 
@@ -42,13 +42,13 @@ func TestListImagesAndServe(t *testing.T) {
 		code int
 		body string
 	}{
-		{"/files/002_b.png", http.StatusOK, "png-b"},
+		{"/files/002.png", http.StatusOK, "png-b"},
 		{"/files/notes.txt", http.StatusNotFound, ""},
-		{"/files/003_d.png.part", http.StatusNotFound, ""},
+		{"/files/003.png.part", http.StatusNotFound, ""},
 		{"/files/..%2Fsecret.png", http.StatusNotFound, ""},
 		{"/files/..%5Csecret.png", http.StatusNotFound, ""},
 		{"/files/", http.StatusNotFound, ""},
-		{"/other/002_b.png", http.StatusNotFound, ""},
+		{"/other/002.png", http.StatusNotFound, ""},
 	}
 	for _, tt := range tests {
 		rec := httptest.NewRecorder()
@@ -68,7 +68,7 @@ func TestListImagesMissingFolder(t *testing.T) {
 
 func TestServeBeforeListing(t *testing.T) {
 	rec := httptest.NewRecorder()
-	NewApp().files.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/001_a.png", nil))
+	NewApp().files.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/files/001.png", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("code = %d, want 404", rec.Code)
 	}
