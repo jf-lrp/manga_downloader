@@ -6,6 +6,8 @@ export function CancelJob():Promise<void>;
 
 export function DefaultFolder():Promise<string>;
 
+export function ListImages(arg1:string):Promise<Array<string>>;
+
 export function PickFolder(arg1:string):Promise<string>;
 
 export function StartJob(arg1:Array<string>,arg2:main.JobOptions):Promise<void>;

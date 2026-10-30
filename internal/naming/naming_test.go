@@ -3,6 +3,7 @@ package naming
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -119,5 +120,14 @@ func TestNextIndexInDir(t *testing.T) {
 	}
 	if got, err := NextIndexInDir(dir); err != nil || got != 5 {
 		t.Fatalf("got %d, %v; want 5, nil", got, err)
+	}
+}
+
+func TestSortByIndex(t *testing.T) {
+	names := []string{"cover.jpg", "1000_d.png", "002_b.png", "999_c.png", "001_a.png", "abc.png"}
+	SortByIndex(names)
+	want := []string{"001_a.png", "002_b.png", "999_c.png", "1000_d.png", "abc.png", "cover.jpg"}
+	if !slices.Equal(names, want) {
+		t.Errorf("got %q, want %q", names, want)
 	}
 }

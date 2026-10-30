@@ -10,6 +10,10 @@ export function DefaultFolder() {
   return window['go']['main']['App']['DefaultFolder']();
 }
 
+export function ListImages(arg1) {
+  return window['go']['main']['App']['ListImages'](arg1);
+}
+
 export function PickFolder(arg1) {
   return window['go']['main']['App']['PickFolder'](arg1);
 }

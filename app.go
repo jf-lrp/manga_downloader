@@ -50,10 +50,12 @@ type App struct {
 	mu sync.Mutex
 	// cancel stops the running job; nil when no job is running.
 	cancel context.CancelFunc
+	// files serves the viewer's folder under /files/.
+	files *folderServer
 }
 
 func NewApp() *App {
-	return &App{}
+	return &App{files: &folderServer{}}
 }
 
 // startup keeps the Wails context so later methods can call runtime functions.

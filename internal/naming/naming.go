@@ -3,12 +3,14 @@
 package naming
 
 import (
+	"cmp"
 	"fmt"
 	"mime"
 	"net/url"
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -108,15 +110,40 @@ func BuildName(index, width int, stem, ext string) string {
 func NextIndex(names []string) int {
 	highest := 0
 	for _, name := range names {
-		m := indexPrefix.FindStringSubmatch(name)
-		if m == nil {
-			continue
-		}
-		if n, err := strconv.Atoi(m[1]); err == nil && n > highest {
+		if n, ok := Index(name); ok && n > highest {
 			highest = n
 		}
 	}
 	return highest + 1
+}
+
+// Index returns the number in a name's "NNN_" prefix.
+func Index(name string) (int, bool) {
+	m := indexPrefix.FindStringSubmatch(name)
+	if m == nil {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[1])
+	return n, err == nil
+}
+
+// SortByIndex orders names by their "NNN_" number, so 1000_x follows 999_y
+// even though it sorts first as text. Names without a number go last.
+func SortByIndex(names []string) {
+	slices.SortStableFunc(names, func(a, b string) int {
+		ia, okA := Index(a)
+		ib, okB := Index(b)
+		switch {
+		case okA && okB && ia != ib:
+			return cmp.Compare(ia, ib)
+		case okA != okB:
+			if okA {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 }
 
 // NextIndexInDir applies NextIndex to the files in dir. A missing directory
