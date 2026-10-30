@@ -57,10 +57,13 @@ const (
 	Converted   EventKind = "converted"
 )
 
-// Event reports progress. Done and Total count pages while discovering and
-// images afterwards. A Converted event replaces the file Previous with File.
+// Event reports progress. Link and Links say which of the run's links it is
+// about. Done and Total count links while discovering and that link's images
+// afterwards. A Converted event replaces the file Previous with File.
 type Event struct {
 	Kind     EventKind `json:"kind"`
+	Link     int       `json:"link"`
+	Links    int       `json:"links"`
 	Done     int       `json:"done"`
 	Total    int       `json:"total"`
 	URL      string    `json:"url"`
@@ -128,8 +131,10 @@ type outcome struct {
 	err   error
 }
 
-// Run processes pages in order and returns a summary. On cancellation it
-// returns what was saved so far along with ctx.Err().
+// Run processes pages in order and returns a summary. Each link is read and
+// its images saved before the next link is read, so only one link's images
+// are held at a time. On cancellation it returns what was saved so far along
+// with ctx.Err().
 func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 	opts := j.Opts
 	if opts.Workers <= 0 {
@@ -138,21 +143,54 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 	types := normalizeTypes(opts.Types)
 
 	var res Result
-	items := j.collect(ctx, pages, &res)
-	res.Found = len(items)
-	if err := ctx.Err(); err != nil || len(items) == 0 {
-		return res, err
-	}
-
 	next, err := naming.NextIndexInDir(opts.OutputDir)
 	if err != nil {
 		return res, fmt.Errorf("read output folder: %w", err)
 	}
-	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
-		return res, fmt.Errorf("create output folder: %w", err)
+	// The run's total is not known until every link is read, so numbers start
+	// at the narrowest width and widen at the end if the run needs it.
+	width := naming.PadWidth(next)
+	seen := make(map[string]bool)
+	for i, page := range pages {
+		if ctx.Err() != nil {
+			break
+		}
+		j.emit(Event{Kind: Discovering, Link: i + 1, Links: len(pages), Done: i, Total: len(pages), URL: page})
+		urls, err := j.Discover(ctx, page)
+		if errors.Is(err, context.Canceled) {
+			break
+		}
+		if err != nil {
+			res.Failed = append(res.Failed, Problem{page, "page: " + err.Error()})
+			continue
+		}
+		var items []item
+		for _, u := range urls {
+			if !seen[u] {
+				seen[u] = true
+				items = append(items, item{url: u, referer: page})
+			}
+		}
+		res.Found += len(items)
+		if len(items) == 0 {
+			continue
+		}
+		if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+			return res, fmt.Errorf("create output folder: %w", err)
+		}
+		next = j.save(ctx, i+1, len(pages), items, next, width, opts, types, &res)
 	}
-	width := naming.PadWidth(next + len(items) - 1)
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
+	j.widen(opts.OutputDir, width, &res)
+	j.unify(ctx, opts.OutputDir, &res)
+	return res, nil
+}
 
+// save downloads the items of link (1-based, of links) and writes the kept
+// ones numbered from next, in page order. It returns the next free number.
+func (j *Job) save(ctx context.Context, link, links int, items []item, next, width int, opts Options, types []string, res *Result) int {
 	results := make(chan outcome)
 	go j.download(ctx, items, opts.Workers, results)
 
@@ -172,7 +210,7 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 			if errors.Is(o.err, context.Canceled) {
 				continue
 			}
-			ev := Event{Done: done, Total: len(items), URL: items[o.index].url}
+			ev := Event{Link: link, Links: links, Done: done, Total: len(items), URL: items[o.index].url}
 			ext, skip, unmeasured := check(o.img, ev.URL, opts, types)
 			switch {
 			case o.err != nil:
@@ -201,11 +239,30 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 			j.emit(ev)
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return res, err
+	return next
+}
+
+// widen renames the run's files to a wider number if the run went past what
+// its starting width holds, such as 999.jpg followed by 1000.jpg, so they
+// still sort in order.
+func (j *Job) widen(dir string, width int, res *Result) {
+	if len(res.Saved) == 0 {
+		return
 	}
-	j.unify(ctx, opts.OutputDir, &res)
-	return res, nil
+	last, _ := naming.Index(res.Saved[len(res.Saved)-1])
+	wide := naming.PadWidth(last)
+	if wide == width {
+		return
+	}
+	for i, name := range res.Saved {
+		n, _ := naming.Index(name)
+		renamed := naming.BuildName(n, wide, fileExt(name))
+		if err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, renamed)); err != nil {
+			continue
+		}
+		res.Saved[i] = renamed
+		j.emit(Event{Kind: Converted, Done: i + 1, Total: len(res.Saved), File: renamed, Previous: name})
+	}
 }
 
 // unify converts saved files whose type differs from the run's most common
@@ -263,34 +320,6 @@ func commonExt(names []string) string {
 
 func fileExt(name string) string {
 	return strings.TrimPrefix(filepath.Ext(name), ".")
-}
-
-// collect gathers image URLs page by page, dropping any already seen on an
-// earlier page. A page that fails is recorded and the rest continue.
-func (j *Job) collect(ctx context.Context, pages []string, res *Result) []item {
-	var items []item
-	seen := make(map[string]bool)
-	for i, page := range pages {
-		if ctx.Err() != nil {
-			break
-		}
-		j.emit(Event{Kind: Discovering, Done: i, Total: len(pages), URL: page})
-		urls, err := j.Discover(ctx, page)
-		if errors.Is(err, context.Canceled) {
-			break
-		}
-		if err != nil {
-			res.Failed = append(res.Failed, Problem{page, "page: " + err.Error()})
-			continue
-		}
-		for _, u := range urls {
-			if !seen[u] {
-				seen[u] = true
-				items = append(items, item{url: u, referer: page})
-			}
-		}
-	}
-	return items
 }
 
 // download fetches items with at most workers in flight and closes out when

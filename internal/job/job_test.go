@@ -107,12 +107,12 @@ func TestRunOrdersAcrossPages(t *testing.T) {
 	dir := t.TempDir()
 	res, events := run(t, srv, Options{OutputDir: dir}, "/ch1.html", "/ch2.html")
 
-	want := []string{"001.png", "002.png", "003.png", "004.png", "005.png"}
-	if !reflect.DeepEqual(res.Saved, want) {
-		t.Errorf("Saved = %q, want %q", res.Saved, want)
+	saved := []string{"001.png", "002.png", "003.png", "004.png", "005.png"}
+	if !reflect.DeepEqual(res.Saved, saved) {
+		t.Errorf("Saved = %q, want %q", res.Saved, saved)
 	}
-	if got := listDir(t, dir); !reflect.DeepEqual(got, want) {
-		t.Errorf("folder = %q, want %q", got, want)
+	if got := listDir(t, dir); !reflect.DeepEqual(got, saved) {
+		t.Errorf("folder = %q, want %q", got, saved)
 	}
 	if res.Found != 7 {
 		t.Errorf("Found = %d, want 7 (duplicates across pages removed)", res.Found)
@@ -124,14 +124,19 @@ func TestRunOrdersAcrossPages(t *testing.T) {
 		t.Errorf("Skipped = %+v", res.Skipped)
 	}
 
-	var done []int
+	// Each link is read and saved before the next is read; progress counts
+	// per link.
+	var steps []string
 	for _, ev := range events {
-		if ev.Kind != Discovering {
-			done = append(done, ev.Done)
+		if ev.Kind == Discovering {
+			steps = append(steps, fmt.Sprintf("read %d/%d", ev.Link, ev.Links))
+		} else {
+			steps = append(steps, fmt.Sprintf("%d:%d/%d", ev.Link, ev.Done, ev.Total))
 		}
 	}
-	if !slices.Equal(done, []int{1, 2, 3, 4, 5, 6, 7}) {
-		t.Errorf("image events Done = %v, want 1..7 in order", done)
+	want := []string{"read 1/2", "1:1/5", "1:2/5", "1:3/5", "1:4/5", "1:5/5", "read 2/2", "2:1/2", "2:2/2"}
+	if !slices.Equal(steps, want) {
+		t.Errorf("events = %v\nwant     %v", steps, want)
 	}
 }
 
@@ -232,5 +237,21 @@ func TestRunReportsUnconvertible(t *testing.T) {
 	}
 	if res.Saved[1] != "002.jpg" {
 		t.Errorf("Saved = %q, want the original file kept", res.Saved)
+	}
+}
+
+func TestRunWidensNumbersPast999(t *testing.T) {
+	srv := newSite(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "998.png"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := run(t, srv, Options{OutputDir: dir}, "/ch2.html")
+	want := []string{"0999.png", "1000.png", "1001.png"}
+	if !reflect.DeepEqual(res.Saved, want) {
+		t.Errorf("Saved = %q, want %q", res.Saved, want)
+	}
+	if got := listDir(t, dir); !reflect.DeepEqual(got, append([]string{"0999.png"}, "1000.png", "1001.png", "998.png")) {
+		t.Errorf("folder = %q", got)
 	}
 }

@@ -5,6 +5,8 @@ export type EventKind = 'discovering' | 'saved' | 'skipped' | 'failed' | 'conver
 
 export interface JobEvent {
   kind: EventKind
+  link: number
+  links: number
   done: number
   total: number
   url: string

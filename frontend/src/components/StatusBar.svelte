@@ -13,17 +13,19 @@
   const label = $derived.by(() => {
     if (!last) return 'Starting…'
     const n = `${last.done}/${last.total}`
+    // With several pages, say which one the image counts belong to.
+    const page = last.links > 1 ? `Page ${last.link} of ${last.links} · ` : ''
     switch (last.kind) {
       case 'discovering':
         return `Reading page ${last.done + 1} of ${last.total}…`
       case 'saved':
-        return `Saved ${n}: ${last.file}`
+        return `${page}Saved ${n}: ${last.file}`
       case 'skipped':
-        return `Skipped ${n}: ${last.reason}`
+        return `${page}Skipped ${n}: ${last.reason}`
       case 'failed':
-        return `Failed ${n}: ${last.reason}`
+        return `${page}Failed ${n}: ${last.reason}`
       case 'converted':
-        return `Converting to one file type: ${last.file}`
+        return `Finishing up: ${last.file}`
     }
   })
 
