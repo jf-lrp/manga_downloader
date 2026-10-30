@@ -24,6 +24,10 @@ import (
 
 const defaultWorkers = 4
 
+// lookahead bounds how far downloads may run ahead of the next image to be
+// saved, so one slow image cannot make the finished ones pile up in memory.
+const lookahead = 16
+
 // Options configures where images go and which ones are kept.
 type Options struct {
 	OutputDir string
@@ -192,7 +196,8 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 // ones numbered from next, in page order. It returns the next free number.
 func (j *Job) save(ctx context.Context, link, links int, items []item, next, width int, opts Options, types []string, res *Result) int {
 	results := make(chan outcome)
-	go j.download(ctx, items, opts.Workers, results)
+	window := make(chan struct{}, lookahead)
+	go j.download(ctx, items, opts.Workers, window, results)
 
 	// Downloads finish in any order; hold each one until everything before
 	// it is done, so numbers follow page order and files appear in order.
@@ -207,6 +212,7 @@ func (j *Job) save(ctx context.Context, link, links int, items []item, next, wid
 			}
 			delete(pending, done)
 			done++
+			<-window
 			if errors.Is(o.err, context.Canceled) {
 				continue
 			}
@@ -323,13 +329,19 @@ func fileExt(name string) string {
 }
 
 // download fetches items with at most workers in flight and closes out when
-// all started downloads have reported.
-func (j *Job) download(ctx context.Context, items []item, workers int, out chan<- outcome) {
+// all started downloads have reported. Each item also takes a place in window,
+// which the caller frees once the item is saved.
+func (j *Job) download(ctx context.Context, items []item, workers int, window chan<- struct{}, out chan<- outcome) {
 	defer close(out)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, workers)
 	for i, it := range items {
+		select {
+		case window <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		select {
 		case slots <- struct{}{}:
 		case <-ctx.Done():

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -253,5 +254,46 @@ func TestRunWidensNumbersPast999(t *testing.T) {
 	}
 	if got := listDir(t, dir); !reflect.DeepEqual(got, append([]string{"0999.png"}, "1000.png", "1001.png", "998.png")) {
 		t.Errorf("folder = %q", got)
+	}
+}
+
+// TestRunLimitsLookahead stalls the first image and checks that later
+// downloads stop starting once they are lookahead images ahead.
+func TestRunLimitsLookahead(t *testing.T) {
+	const n = 40
+	page := pngOf(10, 10)
+	urls := make([]string, n)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://img.test/%02d.png", i)
+	}
+	release := make(chan struct{})
+	var mu sync.Mutex
+	started := 0
+	j := &Job{
+		Opts:     Options{OutputDir: t.TempDir()},
+		Discover: func(context.Context, string) ([]string, error) { return urls, nil },
+		Fetch: func(ctx context.Context, u, _ string) (fetch.Image, error) {
+			mu.Lock()
+			started++
+			mu.Unlock()
+			if u == urls[0] {
+				<-release
+			}
+			return fetch.Image{Data: page, ContentType: "image/png"}, nil
+		},
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		mu.Lock()
+		stalled := started
+		mu.Unlock()
+		if stalled > lookahead || stalled >= n {
+			t.Errorf("%d of %d downloads started while the first was stalled, want at most %d", stalled, n, lookahead)
+		}
+		close(release)
+	}()
+	res, err := j.Run(context.Background(), []string{"https://site.test/ch1"})
+	if err != nil || len(res.Saved) != n {
+		t.Fatalf("saved %d, err %v; want all %d", len(res.Saved), err, n)
 	}
 }
