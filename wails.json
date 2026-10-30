@@ -9,5 +9,10 @@
   "author": {
     "name": "jf-lrp",
     "email": "350441250+jf-lrp@users.noreply.github.com"
+  },
+  "info": {
+    "productName": "Manga Downloader",
+    "productVersion": "0.1.0",
+    "comments": "Downloads manga pages from mangafire and comix in reading order"
   }
 }
