@@ -93,8 +93,25 @@ OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the inst
 !endif # Default installing folder ($PROGRAMFILES is Program Files folder).
 ShowInstDetails show # This will always show the installation details.
 
+# The app's window class, set in main.go. Files of a running app are locked,
+# so installing over it or uninstalling it would only half work.
+!define APP_WINDOW_CLASS "MangaDownloaderWindow"
+
+!macro ensureAppClosed
+    FindWindow $0 "${APP_WINDOW_CLASS}"
+    ${If} $0 <> 0
+        MessageBox MB_OK|MB_ICONEXCLAMATION "${INFO_PRODUCTNAME} is running. Close it, then try again." /SD IDOK
+        Abort
+    ${EndIf}
+!macroend
+
 Function .onInit
    !insertmacro wails.checkArchitecture
+   !insertmacro ensureAppClosed
+FunctionEnd
+
+Function un.onInit
+   !insertmacro ensureAppClosed
 FunctionEnd
 
 Section

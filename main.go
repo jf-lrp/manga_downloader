@@ -31,8 +31,13 @@ func main() {
 		// app's webview. Dragging within the page still works.
 		DragAndDrop:      &options.DragAndDrop{DisableWebViewDrop: true},
 		BackgroundColour: &options.RGBA{R: 17, G: 18, B: 22, A: 1},
-		Windows:          &windows.Options{WebviewUserDataPath: webviewDataDir()},
-		OnStartup:        app.startup,
+		Windows: &windows.Options{
+			WebviewUserDataPath: webviewDataDir(),
+			// The installer looks for this class to tell whether the app is
+			// open; keep it in step with build/windows/installer/project.nsi.
+			WindowClassName: "MangaDownloaderWindow",
+		},
+		OnStartup: app.startup,
 		Bind: []interface{}{
 			app,
 		},
