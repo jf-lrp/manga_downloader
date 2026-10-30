@@ -1,4 +1,4 @@
-module manga_downloader
+module github.com/jf-lrp/manga_downloader
 
 go 1.25.0
 

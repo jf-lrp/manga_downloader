@@ -1,16 +1,14 @@
-# README
+# Manga Downloader
 
-## About
+A small Windows desktop app that downloads every image from one or more pages into one folder, numbered in reading order.
 
-This is the official Wails Svelte-TS template.
+Work in progress.
 
-## Live Development
+## Development
 
-To run in live development mode, run `wails dev` in the project directory. This will run a Vite development
-server that will provide very fast hot reload of your frontend changes. If you want to develop in a browser
-and have access to your Go methods, there is also a dev server that runs on http://localhost:34115. Connect
-to this in your browser, and you can call your Go code from devtools.
+Requires Go 1.25+, Node 20+ and the Wails CLI (`go install github.com/wailsapp/wails/v2/cmd/wails@latest`).
 
-## Building
-
-To build a redistributable, production mode package, use `wails build`.
+```
+wails dev     # run with hot reload
+wails build   # build build/bin/manga_downloader.exe
+```
