@@ -3,12 +3,13 @@
 
   let {
     files,
+    live = false,
     onrefresh,
     onopen,
-  }: { files: string[]; onrefresh: () => void; onopen?: (index: number) => void } = $props()
+  }: { files: string[]; live?: boolean; onrefresh: () => void; onopen?: (index: number) => void } = $props()
 
   let grid = $state<HTMLElement>()
-  // Follow new images while the grid is scrolled to the bottom.
+  // During a download, follow new images while the grid is at the bottom.
   let following = true
 
   function onScroll() {
@@ -18,7 +19,7 @@
 
   $effect(() => {
     files.length
-    if (following && grid) grid.scrollTo({ top: grid.scrollHeight })
+    if (live && following && grid) grid.scrollTo({ top: grid.scrollHeight })
   })
 </script>
 

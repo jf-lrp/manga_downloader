@@ -126,7 +126,7 @@
   </aside>
 
   <main>
-    <Viewer {files} onrefresh={refresh} onopen={(i) => (readerStart = i)} />
+    <Viewer {files} live={running} onrefresh={refresh} onopen={(i) => (readerStart = i)} />
   </main>
 
   <div class="status">
