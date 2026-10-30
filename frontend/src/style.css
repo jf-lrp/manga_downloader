@@ -17,6 +17,23 @@
   color-scheme: dark;
 }
 
+:root[data-theme='light'] {
+  --bg: #f4f5f8;
+  --panel: #ffffff;
+  --raised: #eef0f4;
+  --hover: #e3e6ed;
+  --border: #dcdfe6;
+  --text: #16181d;
+  --text-muted: #646a77;
+  --accent: #4d5de6;
+  --accent-hover: #5f6ef0;
+  --accent-text: #ffffff;
+  --ok: #1d8f55;
+  --warn: #a8701a;
+  --danger: #d14343;
+  color-scheme: light;
+}
+
 *,
 *::before,
 *::after {

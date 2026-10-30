@@ -121,6 +121,7 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     background: rgb(0 0 0 / 0.65);
+    color: #fff;
     border-radius: 4px;
   }
 

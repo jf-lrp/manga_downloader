@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { CancelJob, DefaultFolder, ListImages, StartJob } from '../wailsjs/go/main/App'
   import { main } from '../wailsjs/go/models'
-  import { EventsOn } from '../wailsjs/runtime/runtime'
+  import { EventsOn, WindowSetDarkTheme, WindowSetLightTheme } from '../wailsjs/runtime/runtime'
   import Filters, { type FilterValues } from './components/Filters.svelte'
   import OutputPicker from './components/OutputPicker.svelte'
   import Reader from './components/Reader.svelte'
@@ -14,10 +14,12 @@
   const FOLDER_KEY = 'outputFolder'
   const SHOW_BROWSER_KEY = 'showBrowser'
   const FILTERS_KEY = 'filters'
+  const THEME_KEY = 'theme'
 
   let urls = $state<string[]>([])
   let folder = $state('')
   let showBrowser = $state(false)
+  let theme = $state<'dark' | 'light'>('dark')
   let filters = $state<FilterValues>({ minKB: 0, minWidth: 0, minHeight: 0, types: [] })
   let running = $state(false)
   let cancelling = $state(false)
@@ -31,6 +33,7 @@
     loadFolder()
     try {
       showBrowser = localStorage.getItem(SHOW_BROWSER_KEY) === 'true'
+      if (localStorage.getItem(THEME_KEY) === 'light') theme = 'light'
       const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? 'null')
       if (saved) filters = { ...filters, ...saved }
     } catch {
@@ -78,6 +81,18 @@
     }
   })
 
+  $effect(() => {
+    document.documentElement.dataset.theme = theme
+    // The Windows title bar follows the system theme unless told otherwise.
+    if (theme === 'light') WindowSetLightTheme()
+    else WindowSetDarkTheme()
+    try {
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {
+      // Remembering the theme is a convenience only.
+    }
+  })
+
   // Reload the viewer when the folder changes, after typing pauses.
   $effect(() => {
     if (!folder) return
@@ -113,7 +128,26 @@
 
 <div class="app">
   <aside>
-    <h1>Manga Downloader</h1>
+    <header>
+      <h1>Manga Downloader</h1>
+      <button
+        class="ghost icon"
+        aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+        title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+        onclick={() => (theme = theme === 'dark' ? 'light' : 'dark')}
+      >
+        {#if theme === 'dark'}
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+          </svg>
+        {:else}
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+          </svg>
+        {/if}
+      </button>
+    </header>
     <UrlList bind:urls disabled={running} />
     <OutputPicker bind:folder disabled={running} />
     <Filters bind:filters disabled={running} />
@@ -163,6 +197,16 @@
     padding: 20px;
     background: var(--panel);
     border-right: 1px solid var(--border);
+  }
+
+  aside header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  aside header .icon {
+    color: var(--text-muted);
   }
 
   h1 {
