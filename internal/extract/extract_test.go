@@ -8,9 +8,9 @@ import (
 
 const page = "https://site.test/manga/ch1/index.html"
 
-func images(t *testing.T, html, scope string) []string {
+func images(t *testing.T, html string, opts Options) []string {
 	t.Helper()
-	got, err := Images(strings.NewReader(html), page, scope)
+	got, err := Images(strings.NewReader(html), page, opts)
 	if err != nil {
 		t.Fatalf("Images: %v", err)
 	}
@@ -33,18 +33,25 @@ func TestImagesKeepsPageOrder(t *testing.T) {
 		<img src="01.jpg">
 		<img src="https://other.test/06.png#frag">
 	</body></html>`
-	want := []string{
-		"https://site.test/img/hero.jpg",
+	pages := []string{
 		"https://site.test/manga/ch1/01.jpg",
-		"https://site.test/manga/ch1/bg.png",
 		"https://site.test/manga/ch1/02.jpg",
 		"https://site.test/manga/ch1/03@2x.avif",
 		"https://site.test/manga/ch1/04-large.jpg",
 		"https://cdn.test/05.webp",
 		"https://other.test/06.png",
 	}
-	if got := images(t, html, ""); !reflect.DeepEqual(got, want) {
-		t.Errorf("got  %q\nwant %q", got, want)
+	if got := images(t, html, Options{}); !reflect.DeepEqual(got, pages) {
+		t.Errorf("default:\ngot  %q\nwant %q", got, pages)
+	}
+
+	withBackgrounds := append([]string{
+		"https://site.test/img/hero.jpg",
+		pages[0],
+		"https://site.test/manga/ch1/bg.png",
+	}, pages[1:]...)
+	if got := images(t, html, Options{CSSBackgrounds: true}); !reflect.DeepEqual(got, withBackgrounds) {
+		t.Errorf("CSSBackgrounds:\ngot  %q\nwant %q", got, withBackgrounds)
 	}
 }
 
@@ -52,7 +59,7 @@ func TestImagesSkipsNonHTTP(t *testing.T) {
 	html := `<img src="data:image/png;base64,AA"><img src="blob:https://site.test/x">
 		<img src="javascript:void(0)"><img src=""><img src="ok.jpg">`
 	want := []string{"https://site.test/manga/ch1/ok.jpg"}
-	if got := images(t, html, ""); !reflect.DeepEqual(got, want) {
+	if got := images(t, html, Options{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -60,7 +67,7 @@ func TestImagesSkipsNonHTTP(t *testing.T) {
 func TestImagesUsesBaseHref(t *testing.T) {
 	html := `<head><base href="https://cdn.test/pages/"></head><img src="p1.jpg">`
 	want := []string{"https://cdn.test/pages/p1.jpg"}
-	if got := images(t, html, ""); !reflect.DeepEqual(got, want) {
+	if got := images(t, html, Options{}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -74,10 +81,10 @@ func TestImagesScope(t *testing.T) {
 		"https://site.test/manga/ch1/p1.jpg",
 		"https://site.test/manga/ch1/p2.jpg",
 	}
-	if got := images(t, html, "#reader"); !reflect.DeepEqual(got, want) {
+	if got := images(t, html, Options{Scope: "#reader", CSSBackgrounds: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if _, err := Images(strings.NewReader(html), page, "#missing"); err == nil {
+	if _, err := Images(strings.NewReader(html), page, Options{Scope: "#missing"}); err == nil {
 		t.Error("expected an error for a scope that matches nothing")
 	}
 }

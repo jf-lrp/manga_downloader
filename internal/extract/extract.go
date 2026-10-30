@@ -24,10 +24,19 @@ var (
 	srcsetSeparator  = regexp.MustCompile(`,\s+|\n`)
 )
 
+// Options controls what Images collects.
+type Options struct {
+	// Scope is a CSS selector; only images inside its first match are
+	// returned. Empty means the whole document.
+	Scope string
+	// CSSBackgrounds also collects background images from style attributes
+	// and <style> blocks. They are mostly decoration, so it is off by default.
+	CSSBackgrounds bool
+}
+
 // Images returns the absolute image URLs in r, top to bottom and without
-// duplicates. Relative URLs resolve against <base href> or pageURL. When scope
-// is a CSS selector, only images inside its first match are returned.
-func Images(r io.Reader, pageURL, scope string) ([]string, error) {
+// duplicates. Relative URLs resolve against <base href> or pageURL.
+func Images(r io.Reader, pageURL string, opts Options) ([]string, error) {
 	doc, err := goquery.NewDocumentFromReader(r)
 	if err != nil {
 		return nil, fmt.Errorf("parse HTML: %w", err)
@@ -43,10 +52,10 @@ func Images(r io.Reader, pageURL, scope string) ([]string, error) {
 	}
 
 	root := doc.Selection
-	if scope != "" {
-		root = doc.Find(scope).First()
+	if opts.Scope != "" {
+		root = doc.Find(opts.Scope).First()
 		if root.Length() == 0 {
-			return nil, fmt.Errorf("no element matches %q", scope)
+			return nil, fmt.Errorf("no element matches %q", opts.Scope)
 		}
 	}
 
@@ -61,9 +70,11 @@ func Images(r io.Reader, pageURL, scope string) ([]string, error) {
 		case "picture":
 			refs = append(refs, pictureRef(s))
 		case "style":
-			refs = append(refs, styleSheetURLs(s.Text())...)
+			if opts.CSSBackgrounds {
+				refs = append(refs, styleSheetURLs(s.Text())...)
+			}
 		}
-		if style, ok := s.Attr("style"); ok {
+		if style, ok := s.Attr("style"); ok && opts.CSSBackgrounds {
 			refs = append(refs, backgroundURLs(style)...)
 		}
 	}
