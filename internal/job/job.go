@@ -44,7 +44,7 @@ type Discoverer func(ctx context.Context, pageURL string) ([]string, error)
 type Fetcher func(ctx context.Context, imageURL, referer string) (fetch.Image, error)
 
 // Converter re-encodes image data as the file type ext, such as "jpg".
-type Converter func(data []byte, ext string) ([]byte, error)
+type Converter func(ctx context.Context, data []byte, ext string) ([]byte, error)
 
 // EventKind says what an Event reports.
 type EventKind string
@@ -111,8 +111,10 @@ func NewStatic(opts Options, client *fetch.Client, extractOpts extract.Options) 
 			}
 			return extract.Images(bytes.NewReader(body), finalURL, extractOpts)
 		},
-		Fetch:   client.Image,
-		Convert: convert.To,
+		Fetch: client.Image,
+		Convert: func(_ context.Context, data []byte, ext string) ([]byte, error) {
+			return convert.To(data, ext)
+		},
 	}
 }
 
@@ -202,14 +204,14 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	j.unify(opts.OutputDir, &res)
+	j.unify(ctx, opts.OutputDir, &res)
 	return res, nil
 }
 
 // unify converts saved files whose type differs from the run's most common
 // type, so one run ends up with a single file type. Conversion happens after
 // downloading so files can still be written in order as they arrive.
-func (j *Job) unify(dir string, res *Result) {
+func (j *Job) unify(ctx context.Context, dir string, res *Result) {
 	if j.Convert == nil {
 		return
 	}
@@ -220,7 +222,7 @@ func (j *Job) unify(dir string, res *Result) {
 			continue
 		}
 		renamed := strings.TrimSuffix(name, ext) + target
-		if err := j.convertFile(dir, name, renamed, target); err != nil {
+		if err := j.convertFile(ctx, dir, name, renamed, target); err != nil {
 			res.NotConverted = append(res.NotConverted, Problem{name, err.Error()})
 			continue
 		}
@@ -229,12 +231,12 @@ func (j *Job) unify(dir string, res *Result) {
 	}
 }
 
-func (j *Job) convertFile(dir, from, to, ext string) error {
+func (j *Job) convertFile(ctx context.Context, dir, from, to, ext string) error {
 	data, err := os.ReadFile(filepath.Join(dir, from))
 	if err != nil {
 		return err
 	}
-	out, err := j.Convert(data, ext)
+	out, err := j.Convert(ctx, data, ext)
 	if err != nil {
 		return err
 	}

@@ -222,7 +222,7 @@ func TestRunConvertsToCommonType(t *testing.T) {
 func TestRunReportsUnconvertible(t *testing.T) {
 	srv := newSite(t)
 	j := NewStatic(Options{OutputDir: t.TempDir()}, fetch.New(5*time.Second), extract.Options{})
-	j.Convert = func([]byte, string) ([]byte, error) { return nil, fmt.Errorf("no converter") }
+	j.Convert = func(context.Context, []byte, string) ([]byte, error) { return nil, fmt.Errorf("no converter") }
 	res, err := j.Run(context.Background(), []string{srv.URL + "/mixed.html"})
 	if err != nil {
 		t.Fatal(err)

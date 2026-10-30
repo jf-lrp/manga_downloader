@@ -115,3 +115,30 @@ func TestOpenReportsBadAddress(t *testing.T) {
 		t.Error("expected an error for an unreachable page")
 	}
 }
+
+func TestConvert(t *testing.T) {
+	b := startBrowser(t)
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 30, 40)))
+
+	tests := []struct{ ext, magic string }{
+		{"webp", "WEBP"},
+		{"jpg", "\xff\xd8\xff"},
+		{"png", "\x89PNG"},
+	}
+	for _, tt := range tests {
+		out, err := b.Convert(context.Background(), buf.Bytes(), tt.ext)
+		if err != nil {
+			t.Fatalf("Convert to %s: %v", tt.ext, err)
+		}
+		if !strings.Contains(string(out[:min(len(out), 16)]), tt.magic) {
+			t.Errorf("Convert to %s gave % x", tt.ext, out[:min(len(out), 16)])
+		}
+	}
+	if _, err := b.Convert(context.Background(), buf.Bytes(), "gif"); err == nil {
+		t.Error("expected an error for a type the canvas cannot write")
+	}
+	if _, err := b.Convert(context.Background(), []byte("not an image"), "png"); err == nil {
+		t.Error("expected an error for data the browser cannot decode")
+	}
+}

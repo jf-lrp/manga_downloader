@@ -1,8 +1,11 @@
 package source
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -90,5 +93,23 @@ func TestDiscoverFallsBackToBrowser(t *testing.T) {
 	// An image the browser never loaded is downloaded normally.
 	if _, err := src.Fetch(ctx, srv.URL+"/img/c.png", ""); err != nil || srv.hitsFor("/img/c.png") != 1 {
 		t.Errorf("uncaptured Fetch: %v, hits %d", err, srv.hitsFor("/img/c.png"))
+	}
+}
+
+func TestConvertUsesBrowserForWebP(t *testing.T) {
+	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
+		t.Skip("no browser installed on this machine")
+	}
+	src := New(fetch.New(5*time.Second), Options{})
+	defer src.Close()
+	var buf bytes.Buffer
+	png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8, 8)))
+
+	if _, err := src.Convert(context.Background(), buf.Bytes(), "jpg"); err != nil || src.browser != nil {
+		t.Fatalf("jpg: err %v, browser started %v; want Go to handle it", err, src.browser != nil)
+	}
+	out, err := src.Convert(context.Background(), buf.Bytes(), "webp")
+	if err != nil || !bytes.Contains(out[:min(len(out), 16)], []byte("WEBP")) {
+		t.Fatalf("webp: %v", err)
 	}
 }

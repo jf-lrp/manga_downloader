@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/jf-lrp/manga_downloader/internal/browser"
+	"github.com/jf-lrp/manga_downloader/internal/convert"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 	"github.com/jf-lrp/manga_downloader/internal/sites"
@@ -70,6 +71,20 @@ func (s *Source) Discover(ctx context.Context, pageURL string) ([]string, error)
 		return nil, fmt.Errorf("%w (in the browser: %v)", err, browserErr)
 	}
 	return urls, nil
+}
+
+// Convert re-encodes data as ext with Go when it can, and otherwise in the
+// browser, which also reads AVIF and writes WebP.
+func (s *Source) Convert(ctx context.Context, data []byte, ext string) ([]byte, error) {
+	out, err := convert.To(data, ext)
+	if !errors.Is(err, convert.ErrUnsupported) {
+		return out, err
+	}
+	b, err := s.startBrowser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.Convert(ctx, data, ext)
 }
 
 // Fetch returns an image the browser already received, or downloads it.
