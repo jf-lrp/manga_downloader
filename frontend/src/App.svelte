@@ -1,16 +1,34 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { DefaultFolder } from '../wailsjs/go/main/App'
+  import { CancelJob, DefaultFolder, StartJob } from '../wailsjs/go/main/App'
+  import { main } from '../wailsjs/go/models'
+  import { EventsOn } from '../wailsjs/runtime/runtime'
   import OutputPicker from './components/OutputPicker.svelte'
+  import StatusBar from './components/StatusBar.svelte'
   import UrlList from './components/UrlList.svelte'
+  import type { JobDone, JobEvent } from './lib/types'
 
   const FOLDER_KEY = 'outputFolder'
 
   let urls = $state<string[]>([])
   let folder = $state('')
+  let running = $state(false)
+  let cancelling = $state(false)
+  let last = $state<JobEvent | null>(null)
+  let done = $state<JobDone | null>(null)
+  let error = $state('')
 
   onMount(() => {
     loadFolder()
+    const offEvent = EventsOn('job:event', (ev: JobEvent) => (last = ev))
+    const offDone = EventsOn('job:done', (d: JobDone) => {
+      done = d
+      running = cancelling = false
+    })
+    return () => {
+      offEvent()
+      offDone()
+    }
   })
 
   async function loadFolder() {
@@ -29,13 +47,39 @@
       // Remembering the folder is a convenience only.
     }
   })
+
+  async function start() {
+    error = ''
+    done = null
+    last = null
+    try {
+      await StartJob(urls, new main.JobOptions({ outputDir: folder, types: [] }))
+      running = true
+    } catch (e) {
+      error = String(e)
+    }
+  }
+
+  function cancel() {
+    cancelling = true
+    CancelJob()
+  }
 </script>
 
 <div class="app">
   <aside>
     <h1>Manga Downloader</h1>
-    <UrlList bind:urls />
-    <OutputPicker bind:folder />
+    <UrlList bind:urls disabled={running} />
+    <OutputPicker bind:folder disabled={running} />
+    <div class="actions">
+      {#if running}
+        <button class="wide" onclick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button>
+      {:else}
+        <button class="primary wide" onclick={start} disabled={!urls.length || !folder}>
+          Download {urls.length || ''} {urls.length === 1 ? 'page' : 'pages'}
+        </button>
+      {/if}
+    </div>
   </aside>
 
   <main>
@@ -43,6 +87,10 @@
       <p>Downloaded images will appear here.</p>
     </div>
   </main>
+
+  <div class="status">
+    <StatusBar {running} {last} {done} {error} />
+  </div>
 </div>
 
 <style>
@@ -73,6 +121,15 @@
     flex: 1;
   }
 
+  .actions {
+    display: flex;
+  }
+
+  .wide {
+    flex: 1;
+    height: 42px;
+  }
+
   main {
     min-width: 0;
     min-height: 0;
@@ -83,5 +140,9 @@
     place-items: center;
     height: 100%;
     color: var(--text-muted);
+  }
+
+  .status {
+    grid-column: 1 / -1;
   }
 </style>
