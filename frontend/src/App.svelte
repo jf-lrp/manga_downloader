@@ -4,6 +4,7 @@
   import { main } from '../wailsjs/go/models'
   import { EventsOn } from '../wailsjs/runtime/runtime'
   import OutputPicker from './components/OutputPicker.svelte'
+  import Reader from './components/Reader.svelte'
   import StatusBar from './components/StatusBar.svelte'
   import UrlList from './components/UrlList.svelte'
   import Viewer from './components/Viewer.svelte'
@@ -19,6 +20,7 @@
   let done = $state<JobDone | null>(null)
   let error = $state('')
   let files = $state<string[]>([])
+  let readerStart = $state<number | null>(null)
 
   onMount(() => {
     loadFolder()
@@ -105,13 +107,17 @@
   </aside>
 
   <main>
-    <Viewer {files} onrefresh={refresh} />
+    <Viewer {files} onrefresh={refresh} onopen={(i) => (readerStart = i)} />
   </main>
 
   <div class="status">
     <StatusBar {running} {last} {done} {error} />
   </div>
 </div>
+
+{#if readerStart !== null && files.length}
+  <Reader {files} start={Math.min(readerStart, files.length - 1)} onclose={() => (readerStart = null)} />
+{/if}
 
 <style>
   .app {
