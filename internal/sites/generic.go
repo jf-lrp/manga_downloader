@@ -26,12 +26,14 @@ func (Generic) LoadAll(ctx context.Context, p *browser.Page) error {
 
 // ScrollToEnd scrolls the page, or the element matching scroller, one screen
 // at a time until the bottom stops moving, then waits for the images to
-// finish loading. Lazy loaders only fetch images that come into view.
+// finish loading. Lazy loaders only fetch images that come into view. If the
+// element does not scroll in the current layout, the page is scrolled.
 func ScrollToEnd(p *browser.Page, scroller string, timeout time.Duration) error {
 	js := fmt.Sprintf(`(async () => {
 		const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-		const el = %q ? document.querySelector(%q) : document.scrollingElement
-		if (!el) throw new Error('no scroll container ' + %q)
+		const scrolls = (e) => e && e.scrollHeight > e.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(e).overflowY)
+		const wanted = %q ? document.querySelector(%q) : null
+		const el = scrolls(wanted) ? wanted : document.scrollingElement
 		const deadline = Date.now() + %d
 		let lastHeight = -1, stable = 0
 		while (Date.now() < deadline) {
@@ -49,7 +51,7 @@ func ScrollToEnd(p *browser.Page, scroller string, timeout time.Duration) error 
 			await sleep(200)
 		}
 		return Date.now() < deadline
-	})()`, scroller, scroller, scroller, timeout.Milliseconds())
+	})()`, scroller, scroller, timeout.Milliseconds())
 	finished, err := browser.Eval[bool](p, js)
 	if err != nil {
 		return fmt.Errorf("scroll page: %w", err)
