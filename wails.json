@@ -11,8 +11,10 @@
     "email": "350441250+jf-lrp@users.noreply.github.com"
   },
   "info": {
+    "companyName": "jf-lrp",
     "productName": "Manga Downloader",
     "productVersion": "0.2.0",
+    "copyright": "Copyright © 2026 jf-lrp",
     "comments": "Downloads manga pages from mangafire and comix in reading order"
   }
 }
