@@ -11,9 +11,14 @@ A small Windows app that downloads every page of one or more manga chapters into
 
 ## Install
 
-Download `manga_downloader.exe` and run it. There is no installer.
+Each release on GitHub has two downloads:
 
-The exe is not code-signed, so the first time you run it Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Installer** (`manga_downloader-<version>-windows-x64-installer.exe`): installs for your Windows user only, without an admin prompt, into `%LocalAppData%\Programs\Manga Downloader`, and adds a Start-menu entry. To update, run the newer installer; your settings are kept.
+- **Portable exe** (`manga_downloader-<version>-windows-x64.exe`): runs without installing. Settings are shared with the installed version.
+
+Neither is code-signed, so Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+
+To uninstall, use **Settings → Apps → Installed apps → Manga Downloader → Uninstall**. This also removes the app's settings, browser profile and thumbnail cache. Close the app first; the installer and uninstaller stop if it is running.
 
 ## Using it
 
@@ -49,6 +54,7 @@ The right side shows the images in the chosen folder, filling in live during a d
 - **A site keeps blocking the download**: tick **Show browser window**, start again, and complete the site's check in the window that opens.
 - **mangafire**: the app expects mangafire's default paged reader. If you change mangafire's reading mode to long strip inside the app's browser window, switch it back.
 - **Reset the app's browser** (cookies, site settings): close the app and delete `%LocalAppData%\manga_downloader\browser`.
+- **Where the app keeps its data:** settings in `%AppData%\manga_downloader`; the browser profile and thumbnail cache in `%LocalAppData%\manga_downloader`.
 
 ## How it works
 
@@ -68,6 +74,14 @@ Then:
 wails build          # builds build\bin\manga_downloader.exe
 go test ./...        # unit tests; the browser tests need Edge or Chrome
 ```
+
+To also build the installer, install [NSIS](https://nsis.sourceforge.io/) (`winget install NSIS.NSIS`) so that `makensis` is on the `PATH`, then:
+
+```
+wails build -clean -trimpath -nsis   # also builds build\bin\manga_downloader-amd64-installer.exe
+```
+
+The installer is configured in `build/windows/installer/project.nsi`. Wails regenerates `wails_tools.nsh` and the `tmp` folder next to it on every installer build, so they are not tracked.
 
 `wails dev` does not work with Wails 2.17 on this project: the dev window is rejected by Wails' host check. Use `wails build` and run the exe instead.
 
