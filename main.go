@@ -2,10 +2,13 @@ package main
 
 import (
 	"embed"
+	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 )
 
 //go:embed all:frontend/dist
@@ -28,6 +31,7 @@ func main() {
 		// app's webview. Dragging within the page still works.
 		DragAndDrop:      &options.DragAndDrop{DisableWebViewDrop: true},
 		BackgroundColour: &options.RGBA{R: 17, G: 18, B: 22, A: 1},
+		Windows:          &windows.Options{WebviewUserDataPath: webviewDataDir()},
 		OnStartup:        app.startup,
 		Bind: []interface{}{
 			app,
@@ -37,4 +41,15 @@ func main() {
 	if err != nil {
 		println("Error:", err.Error())
 	}
+}
+
+// webviewDataDir is where the webview keeps the app's settings. Left empty,
+// WebView2 names the folder after the exe file, so a renamed exe, such as
+// each release's versioned download, would start with blank settings.
+func webviewDataDir() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "manga_downloader", "webview")
 }
