@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jf-lrp/manga_downloader/internal/convert"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 )
@@ -295,5 +296,40 @@ func TestRunLimitsLookahead(t *testing.T) {
 	res, err := j.Run(context.Background(), []string{"https://site.test/ch1"})
 	if err != nil || len(res.Saved) != n {
 		t.Fatalf("saved %d, err %v; want all %d", len(res.Saved), err, n)
+	}
+}
+
+func TestRunConvertsManyInParallel(t *testing.T) {
+	// Pages alternate PNG and JPG, with PNG the more common type.
+	const n = 21
+	urls := make([]string, n)
+	for i := range urls {
+		urls[i] = fmt.Sprintf("https://img.test/%02d", i)
+	}
+	dir := t.TempDir()
+	j := &Job{
+		Opts:     Options{OutputDir: dir},
+		Discover: func(context.Context, string) ([]string, error) { return urls, nil },
+		Fetch: func(_ context.Context, u, _ string) (fetch.Image, error) {
+			if slices.Index(urls, u)%2 == 0 {
+				return fetch.Image{Data: pngOf(30, 40), ContentType: "image/png"}, nil
+			}
+			return fetch.Image{Data: jpegOf(30, 40), ContentType: "image/jpeg"}, nil
+		},
+		Convert: func(_ context.Context, data []byte, ext string) ([]byte, error) {
+			return convert.To(data, ext)
+		},
+	}
+	res, err := j.Run(context.Background(), []string{"https://site.test/ch1"})
+	if err != nil || len(res.NotConverted) != 0 {
+		t.Fatalf("err %v, not converted %v", err, res.NotConverted)
+	}
+	for i, name := range res.Saved {
+		if want := fmt.Sprintf("%03d.png", i+1); name != want {
+			t.Errorf("Saved[%d] = %q, want %q", i, name, want)
+		}
+	}
+	if got := listDir(t, dir); len(got) != n || got[n-1] != fmt.Sprintf("%03d.png", n) {
+		t.Errorf("folder = %q", got)
 	}
 }

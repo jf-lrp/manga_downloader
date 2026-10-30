@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -273,24 +274,70 @@ func (j *Job) widen(dir string, width int, res *Result) {
 
 // unify converts saved files whose type differs from the run's most common
 // type, so one run ends up with a single file type. Conversion happens after
-// downloading so files can still be written in order as they arrive.
+// downloading so files can still be written in order as they arrive, and
+// runs on every CPU core.
 func (j *Job) unify(ctx context.Context, dir string, res *Result) {
 	if j.Convert == nil {
 		return
 	}
 	target := commonExt(res.Saved)
+	var todo []int
 	for i, name := range res.Saved {
-		ext := fileExt(name)
-		if ext == target {
+		if fileExt(name) != target {
+			todo = append(todo, i)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+
+	type converted struct {
+		index   int
+		renamed string
+		err     error
+	}
+	// Workers read their own copy of the names; res is only written below.
+	names := slices.Clone(res.Saved)
+	jobs := make(chan int)
+	results := make(chan converted)
+	var wg sync.WaitGroup
+	for range min(runtime.NumCPU(), len(todo)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				name := names[i]
+				renamed := strings.TrimSuffix(name, fileExt(name)) + target
+				results <- converted{i, renamed, j.convertFile(ctx, dir, name, renamed, target)}
+			}
+		}()
+	}
+	go func() {
+		for _, i := range todo {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+		close(results)
+	}()
+
+	// Apply results here, not in the workers, so events and the result are
+	// only touched from one goroutine.
+	var failed []converted
+	done := 0
+	for c := range results {
+		done++
+		if c.err != nil {
+			failed = append(failed, c)
 			continue
 		}
-		renamed := strings.TrimSuffix(name, ext) + target
-		if err := j.convertFile(ctx, dir, name, renamed, target); err != nil {
-			res.NotConverted = append(res.NotConverted, Problem{name, err.Error()})
-			continue
-		}
-		res.Saved[i] = renamed
-		j.emit(Event{Kind: Converted, Done: i + 1, Total: len(res.Saved), File: renamed, Previous: name})
+		previous := res.Saved[c.index]
+		res.Saved[c.index] = c.renamed
+		j.emit(Event{Kind: Converted, Done: done, Total: len(todo), File: c.renamed, Previous: previous})
+	}
+	slices.SortFunc(failed, func(a, b converted) int { return a.index - b.index })
+	for _, c := range failed {
+		res.NotConverted = append(res.NotConverted, Problem{res.Saved[c.index], c.err.Error()})
 	}
 }
 
