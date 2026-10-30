@@ -96,7 +96,7 @@ func TestPageCapturesScriptedImages(t *testing.T) {
 		}
 	}
 
-	cookies, err := p.Cookies()
+	cookies, err := p.Cookies([]string{srv.URL + "/page"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,5 +181,39 @@ func TestPageSkipsOversizedBodies(t *testing.T) {
 	}
 	if _, ok := images[srv.URL+"/big.svg"]; ok {
 		t.Error("image over the cap was captured")
+	}
+}
+
+// TestCookiesOnlyForGivenURLs sets a cookie on two hosts and checks that
+// asking for one host's URLs leaves out the other's.
+func TestCookiesOnlyForGivenURLs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "from", Value: strings.Split(r.Host, ":")[0], Path: "/"})
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<body>ok</body>"))
+	}))
+	defer srv.Close()
+	ip := srv.URL
+	named := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+
+	b := startBrowser(t)
+	for _, u := range []string{ip, named} {
+		p, err := b.Open(context.Background(), u+"/page")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+	}
+	p, err := b.Open(context.Background(), ip+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	cookies, err := p.Cookies([]string{ip + "/img/1.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cookies) != 1 || cookies[0].Value != "127.0.0.1" || strings.HasPrefix(cookies[0].Domain, ".") {
+		t.Errorf("cookies = %+v, want only the host-only cookie of 127.0.0.1", cookies)
 	}
 }

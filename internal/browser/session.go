@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
 
@@ -197,10 +196,15 @@ func (p *Page) Images() map[string]Captured {
 	return maps.Clone(p.images)
 }
 
-// Cookies returns every cookie in the browser, including those of image
-// hosts, for requests made outside the browser.
-func (p *Page) Cookies() ([]*http.Cookie, error) {
-	res, err := chromedp.Call(p.ctx, storage.GetCookies, storage.GetCookiesParams{})
+// Cookies returns the cookies the browser would send to urls, such as a page
+// and its images, for requests made outside the browser. Domain keeps the
+// browser's form: a leading dot for a domain cookie, none for a cookie that
+// belongs to one host only.
+func (p *Page) Cookies(urls []string) ([]*http.Cookie, error) {
+	if len(urls) == 0 {
+		return nil, nil
+	}
+	res, err := chromedp.Call(p.ctx, network.GetCookies, network.GetCookiesParams{URLs: urls})
 	if err != nil {
 		return nil, err
 	}

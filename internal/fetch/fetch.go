@@ -57,8 +57,10 @@ func New(timeout time.Duration) *Client {
 	return &Client{http: &http.Client{Timeout: timeout, Jar: jar, Transport: transport}}
 }
 
-// AddCookies adds cookies that carry their own Domain, such as those read
-// from a browser, so later requests to those hosts send them.
+// AddCookies adds cookies read from a browser, so later requests to their
+// hosts send them. Domain is in the browser's form: ".example.com" for a
+// cookie shared with subdomains, "example.com" for one that only belongs to
+// that host. Cookies without a Domain are ignored.
 func (c *Client) AddCookies(cookies []*http.Cookie) {
 	for _, cookie := range cookies {
 		host := strings.TrimPrefix(cookie.Domain, ".")
@@ -66,6 +68,12 @@ func (c *Client) AddCookies(cookies []*http.Cookie) {
 			continue
 		}
 		u := &url.URL{Scheme: "https", Host: host, Path: "/"}
+		if !strings.HasPrefix(cookie.Domain, ".") {
+			// A Domain attribute would make the jar share it with subdomains.
+			hostOnly := *cookie
+			hostOnly.Domain = ""
+			cookie = &hostOnly
+		}
 		c.http.Jar.SetCookies(u, []*http.Cookie{cookie})
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -148,5 +150,28 @@ func TestParallelDownloadsReuseConnections(t *testing.T) {
 	}
 	if opened > 4 {
 		t.Errorf("opened %d connections for 3 rounds of 4 parallel downloads, want 4", opened)
+	}
+}
+
+func TestAddCookiesKeepsHostOnlyCookies(t *testing.T) {
+	c := New(5 * time.Second)
+	c.AddCookies([]*http.Cookie{
+		{Name: "host", Value: "1", Domain: "img.example.test", Path: "/"},
+		{Name: "shared", Value: "2", Domain: ".example.test", Path: "/"},
+	})
+	names := func(rawURL string) []string {
+		u, _ := url.Parse(rawURL)
+		var out []string
+		for _, ck := range c.http.Jar.Cookies(u) {
+			out = append(out, ck.Name)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := names("https://img.example.test/a.png"); !slices.Equal(got, []string{"host", "shared"}) {
+		t.Errorf("img.example.test gets %v, want host and shared", got)
+	}
+	if got := names("https://cdn.img.example.test/a.png"); !slices.Equal(got, []string{"shared"}) {
+		t.Errorf("a subdomain gets %v, want only the shared cookie", got)
 	}
 }

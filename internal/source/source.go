@@ -139,7 +139,7 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 
 	// Images the page did not load itself are downloaded with the browser's
 	// cookies, which can include a site check's clearance.
-	if cookies, err := page.Cookies(); err == nil {
+	if cookies, err := page.Cookies(append([]string{finalPageURL(page, pageURL)}, urls...)); err == nil {
 		s.client.AddCookies(cookies)
 	}
 	// Keep only the page images; logos, avatars and the like the page also
@@ -153,6 +153,15 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 	}
 	s.mu.Unlock()
 	return urls, nil
+}
+
+// finalPageURL is the page's address after redirects, or fallback if it
+// cannot be read.
+func finalPageURL(page *browser.Page, fallback string) string {
+	if u, err := page.URL(); err == nil {
+		return u
+	}
+	return fallback
 }
 
 // htmlImages reads the image URLs from the page as the browser now shows it.
