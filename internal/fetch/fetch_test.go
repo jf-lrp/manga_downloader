@@ -88,3 +88,26 @@ func TestTimeout(t *testing.T) {
 		t.Errorf("timeout took %v", elapsed)
 	}
 }
+
+func TestAddCookies(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := r.Cookie("clearance")
+		if err != nil {
+			http.Error(w, "no cookie", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Write([]byte(c.Value))
+	}))
+	defer srv.Close()
+
+	c := New(5 * time.Second)
+	c.AddCookies([]*http.Cookie{
+		{Name: "clearance", Value: "ok", Domain: "127.0.0.1", Path: "/"},
+		{Name: "ignored", Value: "x"},
+	})
+	img, err := c.Image(context.Background(), srv.URL+"/img", "")
+	if err != nil || string(img.Data) != "ok" {
+		t.Fatalf("Image = %q, %v; want the browser cookie sent", img.Data, err)
+	}
+}

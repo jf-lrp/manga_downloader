@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -50,9 +51,17 @@ func New(timeout time.Duration) *Client {
 	return &Client{http: &http.Client{Timeout: timeout, Jar: jar}}
 }
 
-// SetCookies adds cookies, for example from a browser session, for u.
-func (c *Client) SetCookies(u *url.URL, cookies []*http.Cookie) {
-	c.http.Jar.SetCookies(u, cookies)
+// AddCookies adds cookies that carry their own Domain, such as those read
+// from a browser, so later requests to those hosts send them.
+func (c *Client) AddCookies(cookies []*http.Cookie) {
+	for _, cookie := range cookies {
+		host := strings.TrimPrefix(cookie.Domain, ".")
+		if host == "" {
+			continue
+		}
+		u := &url.URL{Scheme: "https", Host: host, Path: "/"}
+		c.http.Jar.SetCookies(u, []*http.Cookie{cookie})
+	}
 }
 
 // Page returns the HTML of pageURL and the URL it ended up at after redirects.
