@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { CancelJob, DefaultFolder, StartJob } from '../wailsjs/go/main/App'
+  import { CancelJob, DefaultFolder, ListImages, StartJob } from '../wailsjs/go/main/App'
   import { main } from '../wailsjs/go/models'
   import { EventsOn } from '../wailsjs/runtime/runtime'
   import OutputPicker from './components/OutputPicker.svelte'
   import StatusBar from './components/StatusBar.svelte'
   import UrlList from './components/UrlList.svelte'
+  import Viewer from './components/Viewer.svelte'
   import type { JobDone, JobEvent } from './lib/types'
 
   const FOLDER_KEY = 'outputFolder'
@@ -17,13 +18,19 @@
   let last = $state<JobEvent | null>(null)
   let done = $state<JobDone | null>(null)
   let error = $state('')
+  let files = $state<string[]>([])
 
   onMount(() => {
     loadFolder()
-    const offEvent = EventsOn('job:event', (ev: JobEvent) => (last = ev))
+    const offEvent = EventsOn('job:event', (ev: JobEvent) => {
+      last = ev
+      if (ev.kind === 'saved' && ev.file) files = [...files, ev.file]
+      if (ev.kind === 'converted' && ev.file) files = files.map((f) => (f === ev.previous ? ev.file! : f))
+    })
     const offDone = EventsOn('job:done', (d: JobDone) => {
       done = d
       running = cancelling = false
+      refresh()
     })
     return () => {
       offEvent()
@@ -47,6 +54,21 @@
       // Remembering the folder is a convenience only.
     }
   })
+
+  // Reload the viewer when the folder changes, after typing pauses.
+  $effect(() => {
+    if (!folder) return
+    const timer = setTimeout(refresh, 300)
+    return () => clearTimeout(timer)
+  })
+
+  async function refresh() {
+    try {
+      files = await ListImages(folder)
+    } catch {
+      files = []
+    }
+  }
 
   async function start() {
     error = ''
@@ -83,9 +105,7 @@
   </aside>
 
   <main>
-    <div class="empty">
-      <p>Downloaded images will appear here.</p>
-    </div>
+    <Viewer {files} onrefresh={refresh} />
   </main>
 
   <div class="status">
@@ -133,13 +153,6 @@
   main {
     min-width: 0;
     min-height: 0;
-  }
-
-  .empty {
-    display: grid;
-    place-items: center;
-    height: 100%;
-    color: var(--text-muted);
   }
 
   .status {
