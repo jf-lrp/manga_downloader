@@ -20,17 +20,42 @@ import (
 // JPEGQuality is high enough that re-encoded pages show no visible loss.
 const JPEGQuality = 95
 
-// ErrUnsupported means the source or target format needs another converter,
-// such as the browser.
-var ErrUnsupported = errors.New("conversion not supported")
+// MaxPixels bounds the images decoded in full. A small file can claim huge
+// dimensions, and decoding it would allocate gigabytes; real manga pages are
+// a few megapixels.
+const MaxPixels = 100_000_000
+
+var (
+	// ErrUnsupported means the source or target format needs another
+	// converter, such as the browser.
+	ErrUnsupported = errors.New("conversion not supported")
+	// ErrTooLarge means the image's dimensions exceed MaxPixels.
+	ErrTooLarge = errors.New("image too large")
+)
+
+// CheckSize reads only the image header and reports ErrTooLarge if decoding
+// it would exceed MaxPixels. Formats Go cannot read return ErrUnsupported.
+func CheckSize(data []byte) error {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if errors.Is(err, image.ErrFormat) {
+		return fmt.Errorf("%w: cannot read this image format", ErrUnsupported)
+	}
+	if err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
+		return fmt.Errorf("%w: %dx%d px", ErrTooLarge, cfg.Width, cfg.Height)
+	}
+	return nil
+}
 
 // To re-encodes data as ext: "jpg", "png" or "gif". Transparent areas become
 // white in JPG output.
 func To(data []byte, ext string) ([]byte, error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if errors.Is(err, image.ErrFormat) {
-		return nil, fmt.Errorf("%w: cannot read this image format", ErrUnsupported)
+	if err := CheckSize(data); err != nil {
+		return nil, err
 	}
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
 	}
