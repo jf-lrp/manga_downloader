@@ -3,6 +3,7 @@
   import { CancelJob, DefaultFolder, ListImages, StartJob } from '../wailsjs/go/main/App'
   import { main } from '../wailsjs/go/models'
   import { EventsOn } from '../wailsjs/runtime/runtime'
+  import Filters, { type FilterValues } from './components/Filters.svelte'
   import OutputPicker from './components/OutputPicker.svelte'
   import Reader from './components/Reader.svelte'
   import StatusBar from './components/StatusBar.svelte'
@@ -12,10 +13,12 @@
 
   const FOLDER_KEY = 'outputFolder'
   const SHOW_BROWSER_KEY = 'showBrowser'
+  const FILTERS_KEY = 'filters'
 
   let urls = $state<string[]>([])
   let folder = $state('')
   let showBrowser = $state(false)
+  let filters = $state<FilterValues>({ minKB: 0, minWidth: 0, minHeight: 0, types: [] })
   let running = $state(false)
   let cancelling = $state(false)
   let last = $state<JobEvent | null>(null)
@@ -28,8 +31,10 @@
     loadFolder()
     try {
       showBrowser = localStorage.getItem(SHOW_BROWSER_KEY) === 'true'
+      const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? 'null')
+      if (saved) filters = { ...filters, ...saved }
     } catch {
-      // Keep the default.
+      // Keep the defaults.
     }
     const offEvent = EventsOn('job:event', (ev: JobEvent) => {
       last = ev
@@ -67,8 +72,9 @@
   $effect(() => {
     try {
       localStorage.setItem(SHOW_BROWSER_KEY, String(showBrowser))
+      localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
     } catch {
-      // Remembering the setting is a convenience only.
+      // Remembering settings is a convenience only.
     }
   })
 
@@ -92,7 +98,7 @@
     done = null
     last = null
     try {
-      await StartJob(urls, new main.JobOptions({ outputDir: folder, types: [], showBrowser }))
+      await StartJob(urls, new main.JobOptions({ outputDir: folder, ...filters, showBrowser }))
       running = true
     } catch (e) {
       error = String(e)
@@ -110,6 +116,7 @@
     <h1>Manga Downloader</h1>
     <UrlList bind:urls disabled={running} />
     <OutputPicker bind:folder disabled={running} />
+    <Filters bind:filters disabled={running} />
     <label class="check" title="Some sites ask you to confirm you are human. Show the window to do that by hand; it is remembered afterwards.">
       <input type="checkbox" bind:checked={showBrowser} disabled={running} />
       Show browser window
@@ -146,11 +153,13 @@
     height: 100%;
   }
 
+  /* Scrolls when filters and the details panel leave too little height. */
   aside {
     display: flex;
     flex-direction: column;
     gap: 24px;
     min-height: 0;
+    overflow-y: auto;
     padding: 20px;
     background: var(--panel);
     border-right: 1px solid var(--border);
@@ -162,8 +171,11 @@
     font-weight: 600;
   }
 
+  /* The page list fills the free height and scrolls inside it, but keeps
+     room for a few rows. */
   aside :global(.urls) {
-    flex: 1;
+    flex: 1 1 0;
+    min-height: 160px;
   }
 
   .check {

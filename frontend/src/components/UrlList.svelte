@@ -114,6 +114,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-height: 0;
     margin: 0;
     padding: 0;
     overflow-y: auto;
