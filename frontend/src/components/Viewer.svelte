@@ -54,6 +54,7 @@
 
   header {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     gap: 10px;
     height: 56px;
@@ -72,9 +73,14 @@
     color: var(--text-muted);
   }
 
+  /* The grid takes the space below the header and scrolls itself. Without
+     this it shrinks to fit the column and squashes the rows. */
   .grid {
     display: grid;
+    flex: 1;
+    min-height: 0;
     grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+    grid-auto-rows: max-content;
     align-content: start;
     gap: 14px;
     padding: 20px;
