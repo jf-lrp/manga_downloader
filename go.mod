@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/PuerkitoBio/goquery v1.13.0
 	github.com/wailsapp/wails/v2 v2.17.0
+	golang.org/x/image v0.41.0
 )
 
 require (

@@ -1,0 +1,333 @@
+// Package job runs a download: it collects the images of each page in the
+// order given, downloads them concurrently, filters them, and saves the kept
+// ones with gapless numbers in page order.
+package job
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/webp"
+
+	"github.com/jf-lrp/manga_downloader/internal/extract"
+	"github.com/jf-lrp/manga_downloader/internal/fetch"
+	"github.com/jf-lrp/manga_downloader/internal/naming"
+)
+
+const defaultWorkers = 4
+
+// Options configures where images go and which ones are kept.
+type Options struct {
+	OutputDir string
+	// Workers limits concurrent downloads. Zero means 4.
+	Workers int
+	// MinBytes, MinWidth and MinHeight skip smaller images. Zero disables.
+	MinBytes            int64
+	MinWidth, MinHeight int
+	// Types lists the extensions to keep, such as "jpg" or "webp". Empty
+	// keeps every image type.
+	Types []string
+}
+
+// Discoverer returns the image URLs of one page, in page order.
+type Discoverer func(ctx context.Context, pageURL string) ([]string, error)
+
+// Fetcher downloads one image.
+type Fetcher func(ctx context.Context, imageURL, referer string) (fetch.Image, error)
+
+// EventKind says what an Event reports.
+type EventKind string
+
+const (
+	Discovering EventKind = "discovering"
+	Saved       EventKind = "saved"
+	Skipped     EventKind = "skipped"
+	Failed      EventKind = "failed"
+)
+
+// Event reports progress. Done and Total count pages while discovering and
+// images afterwards.
+type Event struct {
+	Kind   EventKind `json:"kind"`
+	Done   int       `json:"done"`
+	Total  int       `json:"total"`
+	URL    string    `json:"url"`
+	File   string    `json:"file,omitempty"`
+	Reason string    `json:"reason,omitempty"`
+}
+
+// Problem is an image or page that was skipped or failed, with the reason.
+type Problem struct {
+	URL    string `json:"url"`
+	Reason string `json:"reason"`
+}
+
+// Result summarizes a finished or cancelled run.
+type Result struct {
+	Found   int       `json:"found"`
+	Saved   []string  `json:"saved"`
+	Skipped []Problem `json:"skipped"`
+	Failed  []Problem `json:"failed"`
+	// Unmeasured counts kept images whose pixel size could not be read (for
+	// example AVIF), so the minimum width and height did not apply to them.
+	Unmeasured int `json:"unmeasured"`
+}
+
+// Job holds what a run needs. Discover and Fetch are swappable so browser
+// rendering can replace plain HTTP.
+type Job struct {
+	Opts     Options
+	Discover Discoverer
+	Fetch    Fetcher
+	OnEvent  func(Event)
+}
+
+// NewStatic returns a Job that reads pages as plain HTML.
+func NewStatic(opts Options, client *fetch.Client, extractOpts extract.Options) *Job {
+	return &Job{
+		Opts: opts,
+		Discover: func(ctx context.Context, pageURL string) ([]string, error) {
+			body, finalURL, err := client.Page(ctx, pageURL)
+			if err != nil {
+				return nil, err
+			}
+			return extract.Images(bytes.NewReader(body), finalURL, extractOpts)
+		},
+		Fetch: client.Image,
+	}
+}
+
+type item struct {
+	url, referer string
+}
+
+type outcome struct {
+	index int
+	img   fetch.Image
+	err   error
+}
+
+// Run processes pages in order and returns a summary. On cancellation it
+// returns what was saved so far along with ctx.Err().
+func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
+	opts := j.Opts
+	if opts.Workers <= 0 {
+		opts.Workers = defaultWorkers
+	}
+	types := normalizeTypes(opts.Types)
+
+	var res Result
+	items := j.collect(ctx, pages, &res)
+	res.Found = len(items)
+	if err := ctx.Err(); err != nil || len(items) == 0 {
+		return res, err
+	}
+
+	next, err := naming.NextIndexInDir(opts.OutputDir)
+	if err != nil {
+		return res, fmt.Errorf("read output folder: %w", err)
+	}
+	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+		return res, fmt.Errorf("create output folder: %w", err)
+	}
+	width := naming.PadWidth(next + len(items) - 1)
+
+	results := make(chan outcome)
+	go j.download(ctx, items, opts.Workers, results)
+
+	// Downloads finish in any order; hold each one until everything before
+	// it is done, so numbers follow page order and files appear in order.
+	pending := make(map[int]outcome)
+	done := 0
+	for o := range results {
+		pending[o.index] = o
+		for {
+			o, ok := pending[done]
+			if !ok {
+				break
+			}
+			delete(pending, done)
+			done++
+			if errors.Is(o.err, context.Canceled) {
+				continue
+			}
+			ev := Event{Done: done, Total: len(items), URL: items[o.index].url}
+			ext, skip, unmeasured := check(o.img, ev.URL, opts, types)
+			switch {
+			case o.err != nil:
+				ev.Kind, ev.Reason = Failed, o.err.Error()
+			case skip != "":
+				ev.Kind, ev.Reason = Skipped, skip
+			default:
+				name := naming.BuildName(next, width, naming.SanitizeStem(ev.URL), ext)
+				if err := writeFile(opts.OutputDir, name, o.img.Data); err != nil {
+					ev.Kind, ev.Reason = Failed, "save: "+err.Error()
+					break
+				}
+				next++
+				ev.Kind, ev.File = Saved, name
+				res.Saved = append(res.Saved, name)
+				if unmeasured {
+					res.Unmeasured++
+				}
+			}
+			switch ev.Kind {
+			case Failed:
+				res.Failed = append(res.Failed, Problem{ev.URL, ev.Reason})
+			case Skipped:
+				res.Skipped = append(res.Skipped, Problem{ev.URL, ev.Reason})
+			}
+			j.emit(ev)
+		}
+	}
+	return res, ctx.Err()
+}
+
+// collect gathers image URLs page by page, dropping any already seen on an
+// earlier page. A page that fails is recorded and the rest continue.
+func (j *Job) collect(ctx context.Context, pages []string, res *Result) []item {
+	var items []item
+	seen := make(map[string]bool)
+	for i, page := range pages {
+		if ctx.Err() != nil {
+			break
+		}
+		j.emit(Event{Kind: Discovering, Done: i, Total: len(pages), URL: page})
+		urls, err := j.Discover(ctx, page)
+		if errors.Is(err, context.Canceled) {
+			break
+		}
+		if err != nil {
+			res.Failed = append(res.Failed, Problem{page, "page: " + err.Error()})
+			continue
+		}
+		for _, u := range urls {
+			if !seen[u] {
+				seen[u] = true
+				items = append(items, item{url: u, referer: page})
+			}
+		}
+	}
+	return items
+}
+
+// download fetches items with at most workers in flight and closes out when
+// all started downloads have reported.
+func (j *Job) download(ctx context.Context, items []item, workers int, out chan<- outcome) {
+	defer close(out)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, workers)
+	for i, it := range items {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			img, err := j.Fetch(ctx, it.url, it.referer)
+			out <- outcome{index: i, img: img, err: err}
+		}()
+	}
+}
+
+// check validates a downloaded image against the filters. It returns the file
+// extension, a skip reason (empty to keep it), and whether the pixel size was
+// needed but could not be read.
+func check(img fetch.Image, rawURL string, opts Options, types []string) (ext, skip string, unmeasured bool) {
+	contentType := img.ContentType
+	if !naming.IsImage(contentType) {
+		// Some hosts label images application/octet-stream.
+		if sniffed := http.DetectContentType(img.Data); naming.IsImage(sniffed) {
+			contentType = sniffed
+		} else {
+			return "", fmt.Sprintf("not an image (%s)", orUnknown(img.ContentType)), false
+		}
+	}
+	ext = firstNonEmpty(naming.ExtFromContentType(contentType), naming.ExtFromURL(img.FinalURL), naming.ExtFromURL(rawURL), "img")
+
+	if len(types) > 0 && !slices.Contains(types, ext) {
+		return ext, fmt.Sprintf("type %s not selected", ext), false
+	}
+	if opts.MinBytes > 0 && int64(len(img.Data)) < opts.MinBytes {
+		return ext, fmt.Sprintf("%d bytes is below the minimum size", len(img.Data)), false
+	}
+	if opts.MinWidth > 0 || opts.MinHeight > 0 {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(img.Data))
+		if err != nil {
+			return ext, "", true
+		}
+		if cfg.Width < opts.MinWidth || cfg.Height < opts.MinHeight {
+			return ext, fmt.Sprintf("%dx%d px is below the minimum size", cfg.Width, cfg.Height), false
+		}
+	}
+	return ext, "", false
+}
+
+// writeFile writes through a temporary name so a half-written file never
+// shows up under its final name.
+func writeFile(dir, name string, data []byte) error {
+	final := filepath.Join(dir, name)
+	tmp := final + ".part"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func normalizeTypes(types []string) []string {
+	aliases := map[string]string{"jpeg": "jpg", "jpe": "jpg", "tiff": "tif"}
+	out := make([]string, 0, len(types))
+	for _, t := range types {
+		t = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "."))
+		if alias, ok := aliases[t]; ok {
+			t = alias
+		}
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (j *Job) emit(ev Event) {
+	if j.OnEvent != nil {
+		j.OnEvent(ev)
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func orUnknown(contentType string) string {
+	if contentType == "" {
+		return "no content type"
+	}
+	return contentType
+}
