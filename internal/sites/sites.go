@@ -24,8 +24,10 @@ type Adapter interface {
 	// images, read in document order, or "" for the whole page.
 	Container() string
 	// LoadAll makes an opened page load every image, for example by
-	// scrolling or stepping through a paged reader.
-	LoadAll(ctx context.Context, p *browser.Page) error
+	// scrolling or stepping through a paged reader. Readers that drop pages
+	// from the DOM again return the image URLs they collected, in reading
+	// order; the rest return nil and the images are read from the HTML.
+	LoadAll(ctx context.Context, p *browser.Page) ([]string, error)
 }
 
 // registered lists the site adapters, checked in order. Generic handles

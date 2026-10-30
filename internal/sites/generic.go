@@ -20,8 +20,8 @@ func (Generic) Match(host string) bool { return true }
 func (Generic) NeedsBrowser() bool     { return false }
 func (Generic) Container() string      { return "" }
 
-func (Generic) LoadAll(ctx context.Context, p *browser.Page) error {
-	return ScrollToEnd(p, "", scrollTimeout)
+func (Generic) LoadAll(ctx context.Context, p *browser.Page) ([]string, error) {
+	return nil, ScrollToEnd(p, "", scrollTimeout)
 }
 
 // ScrollToEnd scrolls the page, or the element matching scroller, one screen

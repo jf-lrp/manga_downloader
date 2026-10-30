@@ -123,20 +123,15 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 	}
 	defer page.Close()
 
-	if err := adapter.LoadAll(ctx, page); err != nil {
+	collected, err := adapter.LoadAll(ctx, page)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", adapter.Name(), err)
 	}
-	html, err := page.HTML()
-	if err != nil {
-		return nil, err
-	}
-	finalURL, err := page.URL()
-	if err != nil {
-		return nil, err
-	}
-	urls, err := extract.Images(strings.NewReader(html), finalURL, s.extractOptions(adapter))
-	if err != nil {
-		return nil, err
+	urls := extract.OrderedUnique(collected)
+	if collected == nil {
+		if urls, err = s.htmlImages(page, adapter); err != nil {
+			return nil, err
+		}
 	}
 
 	// Images the page did not load itself are downloaded with the browser's
@@ -150,6 +145,19 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 	}
 	s.mu.Unlock()
 	return urls, nil
+}
+
+// htmlImages reads the image URLs from the page as the browser now shows it.
+func (s *Source) htmlImages(page *browser.Page, adapter sites.Adapter) ([]string, error) {
+	html, err := page.HTML()
+	if err != nil {
+		return nil, err
+	}
+	finalURL, err := page.URL()
+	if err != nil {
+		return nil, err
+	}
+	return extract.Images(strings.NewReader(html), finalURL, s.extractOptions(adapter))
 }
 
 func (s *Source) startBrowser(ctx context.Context) (*browser.Browser, error) {

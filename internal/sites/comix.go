@@ -26,12 +26,12 @@ func (Comix) Match(host string) bool { return hasLabel(host, "comix") }
 func (Comix) NeedsBrowser() bool     { return true }
 func (Comix) Container() string      { return comixSlot }
 
-func (Comix) LoadAll(ctx context.Context, p *browser.Page) error {
+func (Comix) LoadAll(ctx context.Context, p *browser.Page) ([]string, error) {
 	if err := WaitFor(p, comixSlot+" img", 45*time.Second); err != nil {
-		return err
+		return nil, err
 	}
 	if err := ScrollToEnd(p, comixScroller, scrollTimeout); err != nil {
-		return err
+		return nil, err
 	}
-	return EverySlotHasImage(p, comixSlot)
+	return nil, EverySlotHasImage(p, comixSlot)
 }

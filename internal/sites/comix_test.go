@@ -35,8 +35,9 @@ func liveURL(t *testing.T, env string) string {
 	return u
 }
 
-// loadLive opens pageURL with its adapter and returns the extracted images,
-// what the browser captured, and how many page slots the reader has.
+// loadLive opens pageURL with its adapter and returns the page images (as
+// Source would find them), what the browser captured, and how many elements
+// match the adapter's Container.
 func loadLive(t *testing.T, pageURL string) ([]string, map[string]browser.Captured, int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -53,8 +54,16 @@ func loadLive(t *testing.T, pageURL string) ([]string, map[string]browser.Captur
 	defer p.Close()
 
 	adapter := For(pageURL)
-	if err := adapter.LoadAll(ctx, p); err != nil {
+	collected, err := adapter.LoadAll(ctx, p)
+	if err != nil {
 		t.Fatalf("LoadAll: %v", err)
+	}
+	slots, err := browser.Eval[int](p, fmt.Sprintf(`document.querySelectorAll(%q).length`, adapter.Container()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if collected != nil {
+		return extract.OrderedUnique(collected), p.Images(), slots
 	}
 	html, err := p.HTML()
 	if err != nil {
@@ -65,10 +74,6 @@ func loadLive(t *testing.T, pageURL string) ([]string, map[string]browser.Captur
 		t.Fatal(err)
 	}
 	urls, err := extract.Images(strings.NewReader(html), final, extract.Options{Scope: adapter.Container()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slots, err := browser.Eval[int](p, fmt.Sprintf(`document.querySelectorAll(%q).length`, adapter.Container()))
 	if err != nil {
 		t.Fatal(err)
 	}
