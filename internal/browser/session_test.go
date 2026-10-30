@@ -142,3 +142,44 @@ func TestConvert(t *testing.T) {
 		t.Error("expected an error for data the browser cannot decode")
 	}
 }
+
+func TestPageSkipsOversizedBodies(t *testing.T) {
+	defer func(old int) { maxCaptureBytes = old }(maxCaptureBytes)
+	maxCaptureBytes = 2000
+
+	small := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>`)
+	big := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><!--` + strings.Repeat("x", 5000) + `--></svg>`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/page", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<img src="/small.svg"><img src="/big.svg">`))
+	})
+	for path, body := range map[string][]byte{"/small.svg": small, "/big.svg": big} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "image/svg+xml")
+			w.Write(body)
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	b := startBrowser(t)
+	p, err := b.Open(context.Background(), srv.URL+"/page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := Eval[bool](p, `new Promise((resolve) => {
+		const check = () => [...document.images].every((i) => i.complete) ? resolve(true) : setTimeout(check, 50)
+		check()
+	})`); err != nil {
+		t.Fatal(err)
+	}
+	images := p.Images()
+	if _, ok := images[srv.URL+"/small.svg"]; !ok {
+		t.Error("small image not captured")
+	}
+	if _, ok := images[srv.URL+"/big.svg"]; ok {
+		t.Error("image over the cap was captured")
+	}
+}

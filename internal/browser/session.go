@@ -23,6 +23,11 @@ const (
 	windowHeight = 900
 )
 
+// maxCaptureBytes skips image bodies larger than plain downloads accept; such
+// images fall back to the HTTP client, which enforces the same cap. A
+// variable so tests can lower it.
+var maxCaptureBytes = 100 << 20
+
 // Options configures a browser session.
 type Options struct {
 	// ExecPath is the browser to run. Empty means Locate.
@@ -93,9 +98,9 @@ type Page struct {
 	requested map[network.RequestID]string
 	// loading holds image responses whose body has not finished yet.
 	loading map[network.RequestID]network.Response
-	// finished holds requests that finished before their response event was
-	// handled, since the two event streams are read separately.
-	finished map[network.RequestID]bool
+	// finished holds the size of requests that finished before their
+	// response event was handled, since the event streams are read separately.
+	finished map[network.RequestID]float64
 	images   map[string]Captured
 	reading  int
 }
@@ -110,7 +115,7 @@ func (b *Browser) Open(ctx context.Context, pageURL string) (*Page, error) {
 		cancel:    func() { stop(); tabCancel() },
 		requested: make(map[network.RequestID]string),
 		loading:   make(map[network.RequestID]network.Response),
-		finished:  make(map[network.RequestID]bool),
+		finished:  make(map[network.RequestID]float64),
 		images:    make(map[string]Captured),
 	}
 
@@ -141,7 +146,7 @@ func (b *Browser) Open(ctx context.Context, pageURL string) (*Page, error) {
 			if err != nil {
 				return
 			}
-			p.onFinished(ev.RequestID)
+			p.onFinished(ev.RequestID, ev.EncodedDataLength)
 		}
 	}()
 
@@ -225,29 +230,32 @@ func (p *Page) onRequest(id network.RequestID, url string) {
 func (p *Page) onImageResponse(id network.RequestID, resp network.Response) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.finished[id] {
+	if size, ok := p.finished[id]; ok {
 		delete(p.finished, id)
-		p.readBody(id, resp)
+		p.readBody(id, resp, size)
 		return
 	}
 	p.loading[id] = resp
 }
 
-func (p *Page) onFinished(id network.RequestID) {
+func (p *Page) onFinished(id network.RequestID, size float64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	resp, ok := p.loading[id]
 	if !ok {
-		p.finished[id] = true
+		p.finished[id] = size
 		return
 	}
 	delete(p.loading, id)
-	p.readBody(id, resp)
+	p.readBody(id, resp, size)
 }
 
-// readBody fetches a finished image's body in the background. The caller
-// holds p.mu.
-func (p *Page) readBody(id network.RequestID, resp network.Response) {
+// readBody fetches a finished image's body in the background, unless it is
+// over maxCaptureBytes. The caller holds p.mu.
+func (p *Page) readBody(id network.RequestID, resp network.Response, size float64) {
+	if size > float64(maxCaptureBytes) {
+		return
+	}
 	p.reading++
 	requested := p.requested[id]
 	go func() {
@@ -255,7 +263,8 @@ func (p *Page) readBody(id network.RequestID, resp network.Response) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.reading--
-		if err != nil {
+		// The transferred size can be compressed; check the real size too.
+		if err != nil || len(res.Body) > maxCaptureBytes {
 			return
 		}
 		img := Captured{Data: res.Body, ContentType: resp.MimeType}
