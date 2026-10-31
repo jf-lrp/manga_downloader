@@ -40,6 +40,14 @@ Unicode true
     !define REQUEST_EXECUTION_LEVEL "user"
 !endif
 ####
+## Name of the app's data folders in %AppData% and %LocalAppData%. Keep in step
+## with webviewDataDir in main.go and cacheDir in app.go. Test builds override
+## it (with INFO_PRODUCTNAME and UNINST_KEY_NAME) to stay apart from a real install.
+####
+!ifndef APP_DATA_NAME
+    !define APP_DATA_NAME "manga_downloader"
+!endif
+####
 ## Include the wails tools
 ####
 !include "wails_tools.nsh"
@@ -135,13 +143,14 @@ Section "uninstall"
     !insertmacro wails.setShellContext
 
     # The app's settings (webview data), browser profile and thumbnail cache.
-    # Keep in step with webviewDataDir in main.go and cacheDir in app.go.
-    RMDir /r "$AppData\manga_downloader"
-    RMDir /r "$LOCALAPPDATA\manga_downloader"
+    RMDir /r "$AppData\${APP_DATA_NAME}"
+    RMDir /r "$LOCALAPPDATA\${APP_DATA_NAME}"
     # Before 0.2.0 settings were in a folder named after the exe.
     RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"
 
-    RMDir /r $INSTDIR
+    # Remove only what the installer put here. People can choose a folder
+    # that also holds their own files, such as downloaded pages.
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
 
@@ -149,4 +158,7 @@ Section "uninstall"
     !insertmacro wails.unassociateCustomProtocols
 
     !insertmacro wails.deleteUninstaller
+
+    # Without /r, RMDir only removes the folder if nothing else is left in it.
+    RMDir "$INSTDIR"
 SectionEnd
