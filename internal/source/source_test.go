@@ -116,3 +116,35 @@ func TestConvertUsesBrowserForWebP(t *testing.T) {
 		t.Fatalf("webp: %v", err)
 	}
 }
+
+// TestStartBrowserFallsBackWhenProfileBusy holds the profile with another
+// browser, which makes a new one exit at once ("chrome failed to start"), and
+// checks that the source still gets a working browser.
+func TestStartBrowserFallsBackWhenProfileBusy(t *testing.T) {
+	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
+		t.Skip("no browser installed on this machine")
+	}
+	defer func(old time.Duration) { startRetryDelay = old }(startRetryDelay)
+	startRetryDelay = 100 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	profile := t.TempDir()
+	holder, err := browser.Start(ctx, browser.Options{ProfileDir: profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if b, err := browser.Start(ctx, browser.Options{ProfileDir: profile}); err == nil {
+		b.Close()
+		t.Skip("this browser shares a busy profile, so the failure cannot be reproduced")
+	}
+
+	srv := newSite(t)
+	src := New(fetch.New(5*time.Second), Options{Browser: browser.Options{ProfileDir: profile}})
+	defer src.Close()
+	urls, err := src.Discover(ctx, srv.URL+"/scripted.html")
+	if err != nil || len(urls) != 1 {
+		t.Fatalf("Discover with a busy profile = %q, %v; want the page image", urls, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jf-lrp/manga_downloader/internal/browser"
 	"github.com/jf-lrp/manga_downloader/internal/convert"
@@ -177,19 +178,48 @@ func (s *Source) htmlImages(page *browser.Page, adapter sites.Adapter) ([]string
 	return extract.Images(strings.NewReader(html), finalURL, s.extractOptions(adapter))
 }
 
+// startRetryDelay gives an Edge that is still closing, for example from an
+// earlier download, time to let go of the profile. A variable for tests.
+var startRetryDelay = 2 * time.Second
+
 func (s *Source) startBrowser(ctx context.Context) (*browser.Browser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.browser != nil {
 		return s.browser, nil
 	}
-	b, err := browser.Start(ctx, s.opts.Browser)
+	b, err := s.launch(ctx)
 	if errors.Is(err, browser.ErrNotFound) {
 		return nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("start the browser: %w", err)
+		return nil, fmt.Errorf("could not start the browser: %w", err)
 	}
 	s.browser = b
 	return b, nil
+}
+
+// launch starts the browser on the app's profile. While another Edge process
+// still uses that profile, a new one exits at once ("chrome failed to start"),
+// so launch tries again after a pause and then falls back to a temporary
+// profile: the download still works, only without the saved site cookies.
+func (s *Source) launch(ctx context.Context) (*browser.Browser, error) {
+	opts := s.opts.Browser
+	b, err := browser.Start(ctx, opts)
+	if err == nil || errors.Is(err, browser.ErrNotFound) {
+		return b, err
+	}
+	select {
+	case <-time.After(startRetryDelay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if b, err = browser.Start(ctx, opts); err == nil || opts.ProfileDir == "" {
+		return b, err
+	}
+	opts.ProfileDir = ""
+	if b, tempErr := browser.Start(ctx, opts); tempErr == nil {
+		return b, nil
+	}
+	return nil, err
 }
