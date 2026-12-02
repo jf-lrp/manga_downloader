@@ -26,10 +26,6 @@ export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
 
-export function IsSeriesURL(arg1) {
-  return window['go']['main']['App']['IsSeriesURL'](arg1);
-}
-
 export function ListFolders(arg1) {
   return window['go']['main']['App']['ListFolders'](arg1);
 }

@@ -12,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -357,6 +359,70 @@ func TestRunCancelDuringUnify(t *testing.T) {
 	}
 	if len(res.NotConverted) != 0 {
 		t.Errorf("NotConverted = %+v, want empty on cancel", res.NotConverted)
+	}
+}
+
+func TestUnifyDirRespectsCancel(t *testing.T) {
+	dir := t.TempDir()
+	total := max(100, runtime.NumCPU()*4)
+	saved := make([]string, total)
+	savedIdx := make([]int, total)
+	jpgBytes := jpegOf(8, 8)
+	for i := range total {
+		name := fmt.Sprintf("%03d.jpg", i+1)
+		if err := os.WriteFile(filepath.Join(dir, name), jpgBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		saved[i] = name
+		savedIdx[i] = i
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var calls atomic.Int32
+	var once sync.Once
+	pngBytes := pngOf(8, 8)
+
+	j := &Job{
+		Convert: func(_ context.Context, _ []byte, _ string) ([]byte, error) {
+			calls.Add(1)
+			once.Do(cancel)
+			// Return valid bytes even on the cancelling call to verify convertFile
+			// checks ctx.Err() before writeFile.
+			return pngBytes, nil
+		},
+	}
+	dr := &dirRun{
+		dir:      dir,
+		saved:    saved,
+		savedIdx: savedIdx,
+	}
+	res := &Result{Saved: slices.Clone(saved)}
+
+	done := make(chan struct{})
+	go func() {
+		j.unifyDir(ctx, dr, "png", res)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("unifyDir did not stop promptly after context cancellation")
+	}
+
+	if got := int(calls.Load()); got > runtime.NumCPU() {
+		t.Errorf("Convert called %d times after cancel, want <= %d (NumCPU)", got, runtime.NumCPU())
+	}
+	if len(res.NotConverted) != 0 {
+		t.Errorf("NotConverted = %+v, want empty on cancel", res.NotConverted)
+	}
+	for _, name := range listDir(t, dir) {
+		if strings.HasSuffix(name, ".png") {
+			t.Errorf("unexpected converted file %q written after cancel", name)
+		}
+	}
+	if gotFiles := len(listDir(t, dir)); gotFiles != total {
+		t.Errorf("dir has %d files, want all %d original files intact", gotFiles, total)
 	}
 }
 

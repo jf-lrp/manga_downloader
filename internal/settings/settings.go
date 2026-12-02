@@ -3,8 +3,11 @@ package settings
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -32,13 +35,35 @@ func Default() Settings {
 func (s Settings) Normalize() Settings {
 	if s.Workers <= 0 {
 		s.Workers = DefaultWorkers
-	} else if s.Workers < MinWorkers {
-		s.Workers = MinWorkers
 	} else if s.Workers > MaxWorkers {
 		s.Workers = MaxWorkers
 	}
 	s.BrowserPath = strings.TrimSpace(s.BrowserPath)
 	return s
+}
+
+// ValidateBrowserPath checks that an optional browser executable path points to
+// a local, non-directory file (and ends in .exe on Windows). An empty or
+// whitespace-only path is valid and selects automatic browser discovery.
+func ValidateBrowserPath(path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return nil
+	}
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
+		return errors.New("browser path cannot be a UNC path")
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return fmt.Errorf("browser executable not found: %w", err)
+	}
+	if info.IsDir() {
+		return errors.New("browser path must be a file, not a directory")
+	}
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(p), ".exe") {
+		return errors.New("browser path must be a .exe file")
+	}
+	return nil
 }
 
 // Load reads settings from path, returning normalized defaults if the file

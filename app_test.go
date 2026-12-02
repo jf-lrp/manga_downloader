@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -122,11 +123,16 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	a.settings = settings.Default()
 
-	saved, err := a.SaveSettings(settings.Settings{Workers: 99, BrowserPath: `  C:\browser\brave.exe  `})
+	exePath := filepath.Join(t.TempDir(), "brave.exe")
+	if err := os.WriteFile(exePath, []byte("exe"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	saved, err := a.SaveSettings(settings.Settings{Workers: 99, BrowserPath: "  " + exePath + "  "})
 	if err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	if saved.Workers != settings.MaxWorkers || saved.BrowserPath != `C:\browser\brave.exe` {
+	if saved.Workers != settings.MaxWorkers || saved.BrowserPath != exePath {
 		t.Errorf("saved = %+v", saved)
 	}
 	if got := a.GetSettings(); got != saved {
@@ -135,6 +141,30 @@ func TestAppSettingsRoundTrip(t *testing.T) {
 	loaded, err := settings.Load(a.settingsPath)
 	if err != nil || loaded != saved {
 		t.Errorf("reloaded = %+v, %v; want %+v", loaded, err, saved)
+	}
+}
+
+func TestAppSaveSettingsRejectsInvalidBrowserPath(t *testing.T) {
+	dir := t.TempDir()
+	initial := settings.Default()
+	for _, bad := range []string{
+		`\\server\share\brave.exe`,
+		`//server/share/brave.exe`,
+		filepath.Join(dir, "missing.exe"),
+	} {
+		a := NewApp()
+		a.settingsPath = filepath.Join(dir, "settings.json")
+		a.settings = initial
+
+		if _, err := a.SaveSettings(settings.Settings{Workers: 6, BrowserPath: bad}); err == nil {
+			t.Errorf("SaveSettings(%q) = nil, want error", bad)
+		}
+		if got := a.GetSettings(); got != initial {
+			t.Errorf("SaveSettings(%q) mutated settings to %+v, want %+v", bad, got, initial)
+		}
+		if _, err := os.Stat(a.settingsPath); !os.IsNotExist(err) {
+			t.Errorf("SaveSettings(%q) created %s despite error (stat err = %v)", bad, a.settingsPath, err)
+		}
 	}
 }
 

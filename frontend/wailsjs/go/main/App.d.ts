@@ -16,8 +16,6 @@ export function FetchSeries(arg1:string,arg2:boolean):Promise<sites.SeriesInfo>;
 
 export function GetSettings():Promise<settings.Settings>;
 
-export function IsSeriesURL(arg1:string):Promise<boolean>;
-
 export function ListFolders(arg1:string):Promise<Array<main.FolderEntry>>;
 
 export function ListImages(arg1:string):Promise<Array<string>>;

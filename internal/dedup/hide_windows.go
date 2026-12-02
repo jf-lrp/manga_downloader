@@ -3,8 +3,6 @@
 package dedup
 
 import (
-	"os"
-
 	"golang.org/x/sys/windows"
 )
 
@@ -37,9 +35,6 @@ func prepareOverwrite(path string) error {
 		if err := windows.SetFileAttributes(p, cleaned); err != nil {
 			return err
 		}
-	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return err
 	}
 	return nil
 }

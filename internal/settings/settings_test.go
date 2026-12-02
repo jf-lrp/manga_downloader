@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -111,5 +112,38 @@ func TestLoadCorruptJSONFallback(t *testing.T) {
 	}
 	if got != Default() {
 		t.Errorf("Load() = %+v, want %+v", got, Default())
+	}
+}
+
+func TestValidateBrowserPath(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "brave.exe")
+	if err := os.WriteFile(exePath, []byte("exe"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	txtPath := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(txtPath, []byte("txt"), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	for _, valid := range []string{"", "   \t\n ", exePath, "  " + exePath + "  "} {
+		if err := ValidateBrowserPath(valid); err != nil {
+			t.Errorf("ValidateBrowserPath(%q) unexpected error: %v", valid, err)
+		}
+	}
+
+	invalid := []string{
+		`\\server\share\brave.exe`,
+		`//server/share/brave.exe`,
+		filepath.Join(dir, "missing.exe"),
+		dir,
+	}
+	if runtime.GOOS == "windows" {
+		invalid = append(invalid, txtPath)
+	}
+	for _, p := range invalid {
+		if err := ValidateBrowserPath(p); err == nil {
+			t.Errorf("ValidateBrowserPath(%q) = nil, want error", p)
+		}
 	}
 }

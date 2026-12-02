@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { DeleteImages, ExportCBZ, OpenFolder, RenumberImages } from '../../wailsjs/go/main/App'
+  import { DeleteImages, OpenFolder, RenumberImages } from '../../wailsjs/go/main/App'
   import type { main } from '../../wailsjs/go/models'
   import { pageNumber, thumbURL } from '../lib/files'
 
@@ -34,15 +34,22 @@
   let lastClicked = $state<number | null>(null)
   let busy = $state(false)
   let notice = $state('')
+  let noticeError = $state(false)
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   // During a download, follow new images while the grid is at the bottom.
   let following = true
 
-  function flash(msg: string) {
+  function flash(msg: string, isError = false) {
     notice = msg
+    noticeError = isError
     clearTimeout(noticeTimer)
-    noticeTimer = setTimeout(() => (notice = ''), 4000)
+    noticeTimer = setTimeout(() => {
+      notice = ''
+      noticeError = false
+    }, 4000)
   }
+
+  $effect(() => () => clearTimeout(noticeTimer))
 
   function onScroll() {
     if (!grid) return
@@ -123,23 +130,7 @@
       lastClicked = null
       onrefresh()
     } catch (e) {
-      flash(String(e))
-    } finally {
-      busy = false
-    }
-  }
-
-  async function exportCBZ() {
-    if (!files.length || busy) return
-    busy = true
-    try {
-      const saved = await ExportCBZ(folder)
-      if (saved) {
-        const base = saved.split(/[\\/]/).pop() ?? saved
-        flash(`Saved ${base}`)
-      }
-    } catch (e) {
-      flash(String(e))
+      flash(String(e), true)
     } finally {
       busy = false
     }
@@ -149,7 +140,7 @@
     try {
       await OpenFolder(folder)
     } catch (e) {
-      flash(String(e))
+      flash(String(e), true)
     }
   }
 
@@ -180,7 +171,7 @@
     {/if}
 
     {#if notice}
-      <span class="notice" title={notice}>{notice}</span>
+      <span class="notice" class:err={noticeError} title={notice}>{notice}</span>
     {/if}
 
     <div class="tools">
@@ -190,9 +181,6 @@
       {#if files.length && !live}
         <button class="ghost tool" class:active={selecting} onclick={toggleSelecting} disabled={busy}>
           {selecting ? 'Done' : 'Select'}
-        </button>
-        <button class="ghost tool" onclick={exportCBZ} disabled={busy} title="Pack this folder into a .cbz archive">
-          Export CBZ…
         </button>
       {/if}
       {#if folder}
@@ -221,7 +209,7 @@
 
   {#if files.length}
     <div class="grid" bind:this={grid} onscroll={onScroll}>
-      {#each files as name, i (name)}
+      {#each files as name, i (`${folder}\0${name}`)}
         {@const isSelected = selected.has(name)}
         <button
           class="tile"
@@ -229,7 +217,7 @@
           title={name}
           onclick={(e) => onTileClick(i, name, e)}
         >
-          <img src={thumbURL(name)} alt={name} loading="lazy" decoding="async" />
+          <img src={thumbURL(name, folder)} alt={name} loading="lazy" decoding="async" />
           <span class="num">{pageNumber(name) ?? i + 1}</span>
           {#if selecting}
             <span class="pick" class:on={isSelected} aria-hidden="true">{isSelected ? '✓' : ''}</span>
@@ -292,6 +280,10 @@
     white-space: nowrap;
     font-size: 12px;
     color: var(--ok);
+  }
+
+  .notice.err {
+    color: var(--err, var(--danger));
   }
 
   .tools {

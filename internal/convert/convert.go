@@ -55,6 +55,11 @@ func To(data []byte, ext string) ([]byte, error) {
 	if err := CheckSize(data); err != nil {
 		return nil, err
 	}
+	switch ext {
+	case "jpg", "png", "gif":
+	default:
+		return nil, fmt.Errorf("%w: cannot write %s", ErrUnsupported, ext)
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("decode: %w", err)
@@ -67,8 +72,6 @@ func To(data []byte, ext string) ([]byte, error) {
 		err = png.Encode(&buf, img)
 	case "gif":
 		err = gif.Encode(&buf, img, nil)
-	default:
-		return nil, fmt.Errorf("%w: cannot write %s", ErrUnsupported, ext)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", ext, err)

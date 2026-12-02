@@ -475,8 +475,13 @@ func (j *Job) unifyDir(ctx context.Context, dr *dirRun, targetFormat string, res
 		}()
 	}
 	go func() {
+	feed:
 		for _, i := range todo {
-			jobs <- i
+			select {
+			case jobs <- i:
+			case <-ctx.Done():
+				break feed
+			}
 		}
 		close(jobs)
 		wg.Wait()
@@ -507,12 +512,18 @@ func (j *Job) unifyDir(ctx context.Context, dr *dirRun, targetFormat string, res
 }
 
 func (j *Job) convertFile(ctx context.Context, dir, from, to, ext string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(filepath.Join(dir, from))
 	if err != nil {
 		return err
 	}
 	out, err := j.Convert(ctx, data, ext)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := writeFile(dir, to, out); err != nil {

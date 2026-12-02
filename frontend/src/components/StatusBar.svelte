@@ -57,7 +57,7 @@
   )
 </script>
 
-<footer class:open>
+<footer>
   {#if open && groups.length}
     <div class="details">
       {#each groups as [title, list]}

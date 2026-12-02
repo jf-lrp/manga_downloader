@@ -78,14 +78,16 @@ func (a *App) ListFolders(root string) ([]FolderEntry, error) {
 			continue
 		}
 		p1 := filepath.Join(root, e.Name())
-		if n := countViewableImages(p1); n > 0 {
-			out = append(out, FolderEntry{Name: e.Name(), Path: p1, Count: n})
-		}
 		subEntries, err := os.ReadDir(p1)
 		if err != nil {
 			continue
 		}
+		directCount := 0
 		for _, sub := range subEntries {
+			if sub.Type().IsRegular() && isViewable(sub.Name()) {
+				directCount++
+				continue
+			}
 			if !sub.IsDir() {
 				continue
 			}
@@ -97,6 +99,9 @@ func (a *App) ListFolders(root string) ([]FolderEntry, error) {
 					Count: n,
 				})
 			}
+		}
+		if directCount > 0 {
+			out = append(out, FolderEntry{Name: e.Name(), Path: p1, Count: directCount})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b FolderEntry) int {
@@ -188,7 +193,7 @@ func imageNames(folder string) ([]string, error) {
 	}
 	names := []string{}
 	for _, e := range entries {
-		if !e.IsDir() && isViewable(e.Name()) {
+		if e.Type().IsRegular() && isViewable(e.Name()) {
 			names = append(names, e.Name())
 		}
 	}
@@ -219,6 +224,11 @@ func (s *folderServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := filepath.Join(dir, name)
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
 	if thumb && s.thumbs != nil {
 		switch p, err := s.thumbs.Path(path); {
 		case err == nil:
@@ -236,7 +246,7 @@ func (s *folderServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isSafeImageName(name string) bool {
-	return name != "" && name == filepath.Base(name) && !strings.ContainsAny(name, `/\:`) && isViewable(name)
+	return name != "" && name == filepath.Base(name) && !strings.ContainsAny(name, `/\:`) && isViewable(name) && !naming.IsReservedName(name)
 }
 
 func isViewable(name string) bool {
@@ -250,7 +260,7 @@ func countViewableImages(dir string) int {
 	}
 	n := 0
 	for _, e := range entries {
-		if !e.IsDir() && isViewable(e.Name()) {
+		if e.Type().IsRegular() && isViewable(e.Name()) {
 			n++
 		}
 	}

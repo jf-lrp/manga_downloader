@@ -167,13 +167,22 @@ var (
 	}
 )
 
+// IsReservedName reports whether name's stem (before any extension, after
+// trimming trailing dots and spaces) is a Windows reserved device name.
+func IsReservedName(name string) bool {
+	trimmed := strings.TrimRight(name, ". ")
+	base, _, _ := strings.Cut(trimmed, ".")
+	_, ok := reservedDeviceNames[strings.ToUpper(base)]
+	return ok
+}
+
 // SafeDirName sanitizes raw into a valid Windows directory name by replacing
 // illegal characters and control chars with spaces, collapsing whitespace,
 // trimming trailing dots/spaces, escaping reserved device names, and capping
 // the length at 100 runes.
 func SafeDirName(raw string) string {
 	mapped := strings.Map(func(r rune) rune {
-		if r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r) {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return ' '
 		}
 		return r
@@ -181,16 +190,18 @@ func SafeDirName(raw string) string {
 
 	s := strings.Join(strings.Fields(mapped), " ")
 	s = strings.TrimRight(s, ". ")
+	if runes := []rune(s); len(runes) > maxDirNameRunes {
+		s = strings.TrimRight(string(runes[:maxDirNameRunes]), ". ")
+	}
 	if s == "" {
 		return ""
 	}
 
-	if _, reserved := reservedDeviceNames[strings.ToUpper(s)]; reserved {
+	if IsReservedName(s) {
+		if runes := []rune(s); len(runes) >= maxDirNameRunes {
+			s = strings.TrimRight(string(runes[:maxDirNameRunes-1]), ". ")
+		}
 		s = "_" + s
-	}
-
-	if runes := []rune(s); len(runes) > maxDirNameRunes {
-		s = strings.TrimRight(string(runes[:maxDirNameRunes]), ". ")
 	}
 	return s
 }

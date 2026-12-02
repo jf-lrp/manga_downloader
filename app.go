@@ -131,11 +131,6 @@ func (a *App) SupportedSites() []string {
 	return sites.RegisteredNames()
 }
 
-// IsSeriesURL reports whether rawURL is a supported MangaFire or Comix series URL.
-func (a *App) IsSeriesURL(rawURL string) bool {
-	return sites.IsSeriesURL(rawURL)
-}
-
 // FetchSeries opens a MangaFire or Comix series URL in the headless browser
 // and returns its chapters and/or volumes in ascending order.
 func (a *App) FetchSeries(rawURL string, showBrowser bool) (sites.SeriesInfo, error) {
@@ -198,6 +193,9 @@ func (a *App) GetSettings() settings.Settings {
 // SaveSettings normalizes and persists s to disk.
 func (a *App) SaveSettings(s settings.Settings) (settings.Settings, error) {
 	norm := s.Normalize()
+	if err := settings.ValidateBrowserPath(norm.BrowserPath); err != nil {
+		return norm, err
+	}
 	a.mu.Lock()
 	path := a.settingsPath
 	a.settings = norm

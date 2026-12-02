@@ -211,30 +211,30 @@ func (c Comix) ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, err
 	}, nil
 }
 
+type comixPageState struct {
+	Href   string `json:"href"`
+	Active string `json:"active"`
+}
+
 func waitForComixPageChange(ctx context.Context, p *browser.Page, prevHref, prevActive string) error {
-	checkJS := fmt.Sprintf(`(() => {
-		const curHref = document.querySelector('ul.mchap-list > li.mchap-item a.mchap-row__primary')?.href || ''
-		const curActive = document.querySelector('nav.npager button.npager__num.is-active, nav.npager [aria-current="page"]')?.textContent?.trim() || ''
-		const prevHref = %q
-		const prevActive = %q
-		if (curHref !== '' && curHref !== prevHref) return true
-		if (curHref !== '' && prevActive !== '' && curActive !== '' && curActive !== prevActive) return true
-		return false
-	})()`, prevHref, prevActive)
+	const stateJS = `(() => ({
+		href: document.querySelector('ul.mchap-list > li.mchap-item a.mchap-row__primary')?.href || '',
+		active: document.querySelector('nav.npager button.npager__num.is-active, nav.npager [aria-current="page"]')?.textContent?.trim() || '',
+	}))()`
 
 	deadline := time.Now().Add(comixPageWait)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		changed, err := browser.Eval[bool](p, checkJS)
+		state, err := browser.Eval[comixPageState](p, stateJS)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			return err
 		}
-		if changed {
+		if state.Href != "" && (state.Href != prevHref || (prevActive != "" && state.Active != "" && state.Active != prevActive)) {
 			return nil
 		}
 		if time.Now().After(deadline) {

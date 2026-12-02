@@ -128,7 +128,7 @@ func TestSafeDirName(t *testing.T) {
 	}{
 		{
 			name: "windows illegal chars and control chars",
-			in:   "My<Series>: \"Vol/1\"\\Test|a?*\x00\x1f\t\nEnd",
+			in:   "My<Series>: \"Vol/1\"\\Test|a?*\x00\x1f\x7f\t\nEnd",
 			want: "My Series Vol 1 Test a End",
 		},
 		{
@@ -167,6 +167,31 @@ func TestSafeDirName(t *testing.T) {
 			want: "_nul",
 		},
 		{
+			name: "reserved CON.1",
+			in:   "CON.1",
+			want: "_CON.1",
+		},
+		{
+			name: "reserved NUL.0",
+			in:   "NUL.0",
+			want: "_NUL.0",
+		},
+		{
+			name: "reserved CON truncated across dots",
+			in:   "CON" + strings.Repeat(".", 97) + "a",
+			want: "_CON",
+		},
+		{
+			name: "reserved long stem with extension stays within max runes",
+			in:   "CON." + strings.Repeat("a", 96),
+			want: "_CON." + strings.Repeat("a", 95),
+		},
+		{
+			name: "DEL 0x7f stripped",
+			in:   "Title\x7fName",
+			want: "Title Name",
+		},
+		{
 			name: "non-reserved prefix",
 			in:   "CONAN",
 			want: "CONAN",
@@ -191,6 +216,28 @@ func TestSafeDirName(t *testing.T) {
 	got := SafeDirName(longUnicode)
 	if n := utf8.RuneCountInString(got); n != 100 {
 		t.Errorf("SafeDirName(120 runes) has %d runes, want 100", n)
+	}
+}
+
+func TestIsReservedName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"CON", true},
+		{"con", true},
+		{"CON.1", true},
+		{"NUL.0", true},
+		{"com9.txt", true},
+		{"lpt1 . ", true},
+		{"CONAN", false},
+		{"001.jpg", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		if got := IsReservedName(tt.name); got != tt.want {
+			t.Errorf("IsReservedName(%q) = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 

@@ -53,6 +53,7 @@
   let wide = $state<Set<string>>(new Set())
   let endPrompt = $state(false)
   let lastFolder = untrack(() => folder)
+  let preloaded = new Set<string>()
 
   const spreads = $derived(buildSpreads(files, wide, coverOffset))
   const spreadIdx = $derived(spreadIndexForPage(spreads, index))
@@ -97,6 +98,7 @@
   $effect(() => {
     if (folder !== lastFolder) {
       lastFolder = folder
+      preloaded.clear()
       untrack(() => {
         index = start
         wide = new Set()
@@ -127,6 +129,7 @@
   }
 
   $effect(() => {
+    const targetFolder = folder
     if (!files.length || mode === 'strip') return
     const toPreload = new Set<string>()
     if (mode === 'single') {
@@ -143,10 +146,18 @@
         }
       }
     }
+    let cancelled = false
     for (const name of toPreload) {
+      if (preloaded.has(name)) continue
+      preloaded.add(name)
       const img = new Image()
-      img.onload = () => markWide(name, img)
-      img.src = fileURL(name)
+      img.onload = () => {
+        if (!cancelled && folder === targetFolder) markWide(name, img)
+      }
+      img.src = fileURL(name, targetFolder)
+    }
+    return () => {
+      cancelled = true
     }
   })
 
@@ -176,7 +187,7 @@
     strip?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView({ block: 'start' })
   }
 
-  async function setMode(next: Mode) {
+  function setMode(next: Mode) {
     mode = next
     endPrompt = false
     if (next === 'strip') scrollToIndex()
@@ -205,7 +216,7 @@
     zoom = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 100) / 100
   }
 
-  async function toggleFullscreen() {
+  function toggleFullscreen() {
     if (fullscreen) {
       WindowUnfullscreen()
       fullscreen = false
@@ -310,7 +321,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="reader" class:immersive={hideBar} style:--header-h={hideBar ? '0px' : '56px'} role="dialog" aria-label="Reader">
+<div class="reader" style:--header-h={hideBar ? '0px' : '56px'} role="dialog" aria-label="Reader">
   {#if hideBar}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
@@ -433,9 +444,9 @@
   <div class="pages fit-{fit}" style:--zoom={zoom} onwheel={onWheel}>
     {#if mode === 'strip'}
       <div class="strip" bind:this={strip} onscroll={onStripScroll}>
-        {#each files as name, i (name)}
+        {#each files as name, i (`${folder}\0${name}`)}
           <img
-            src={fileURL(name)}
+            src={fileURL(name, folder)}
             alt={name}
             data-index={i}
             loading="lazy"
@@ -463,9 +474,9 @@
         class:solo={activeSpread.length === 1}
         onclick={onPageClick}
       >
-        {#each activeSpread as p (files[p])}
+        {#each activeSpread as p (`${folder}\0${files[p]}`)}
           <img
-            src={fileURL(files[p])}
+            src={fileURL(files[p], folder)}
             alt={files[p]}
             onload={(e) => markWide(files[p], e.currentTarget as HTMLImageElement)}
           />
@@ -475,7 +486,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="single" onclick={onPageClick}>
         <img
-          src={fileURL(current)}
+          src={fileURL(current, folder)}
           alt={current}
           onload={(e) => markWide(current, e.currentTarget as HTMLImageElement)}
         />

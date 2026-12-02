@@ -70,7 +70,7 @@ func PackCBZ(dir, destPath string) error {
 	names := make([]string, 0, len(entries))
 	byName := make(map[string]fs.DirEntry, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		if !e.Type().IsRegular() {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(e.Name()))

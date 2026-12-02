@@ -19,7 +19,6 @@
   const FOLDER_KEY = 'outputFolder'
   const FOLDER_MODE_KEY = 'folderMode'
   const CONVERT_WEBP_KEY = 'convertWebP'
-  const PACK_CBZ_KEY = 'packCBZ'
   const SHOW_BROWSER_KEY = 'showBrowser'
   const FILTERS_KEY = 'filters'
   const THEME_KEY = 'theme'
@@ -30,7 +29,6 @@
   let subfolders = $state<main.FolderEntry[]>([])
   let folderMode = $state<FolderMode>('nested')
   let convertWebP = $state(false)
-  let packCBZ = $state(false)
   let showBrowser = $state(false)
   let theme = $state<'dark' | 'light'>('dark')
   let filters = $state<FilterValues>({ minKB: 0, minWidth: 0, minHeight: 0, types: [] })
@@ -42,6 +40,7 @@
   let files = $state<string[]>([])
   let rowStatuses = $state<Record<number, RowStatus>>({})
   let readerStart = $state<number | null>(null)
+  let bookmarkVersion = $state(0)
   let showSettings = $state(false)
   let seriesModalURL = $state<string | null>(null)
   let lastUrlsSig = ''
@@ -59,7 +58,6 @@
         folderMode = savedMode
       }
       convertWebP = localStorage.getItem(CONVERT_WEBP_KEY) === 'true'
-      packCBZ = localStorage.getItem(PACK_CBZ_KEY) === 'true'
       showBrowser = localStorage.getItem(SHOW_BROWSER_KEY) === 'true'
       if (localStorage.getItem(THEME_KEY) === 'light') theme = 'light'
       const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? 'null')
@@ -116,15 +114,21 @@
     }
   }
 
+  function normalizeURLKey(raw: string): string {
+    const s = raw.trim()
+    return s.includes('://') ? s : 'https://' + s
+  }
+
   function finalizeRowStatuses(d: JobDone) {
     const failedSet = new Set(d.result?.failedPages ?? [])
     if (!d.cancelled && !d.error) {
       const remainingUrls: string[] = []
       const remainingStatuses: Record<number, RowStatus> = {}
       urls.forEach((u) => {
-        if (!failedSet.has(u)) return
+        const norm = normalizeURLKey(u)
+        if (!failedSet.has(u) && !failedSet.has(norm)) return
         const idx = remainingUrls.length
-        const prob = d.result?.failed?.find((p) => p.url === u)
+        const prob = d.result?.failed?.find((p) => p.url === u || p.url === norm)
         remainingUrls.push(u)
         remainingStatuses[idx] = { state: 'failed', done: 0, total: 0, saved: 0, error: prob?.reason }
       })
@@ -136,8 +140,9 @@
     const next: Record<number, RowStatus> = {}
     urls.forEach((u, i) => {
       const cur = rowStatuses[i]
-      if (failedSet.has(u)) {
-        const prob = d.result?.failed?.find((p) => p.url === u)
+      const norm = normalizeURLKey(u)
+      if (failedSet.has(u) || failedSet.has(norm)) {
+        const prob = d.result?.failed?.find((p) => p.url === u || p.url === norm)
         next[i] = { state: 'failed', done: 0, total: 0, saved: 0, error: prob?.reason }
       } else if (cur && cur.state !== 'pending') {
         next[i] = { ...cur, state: 'done' }
@@ -182,7 +187,6 @@
     try {
       localStorage.setItem(FOLDER_MODE_KEY, folderMode)
       localStorage.setItem(CONVERT_WEBP_KEY, String(convertWebP))
-      localStorage.setItem(PACK_CBZ_KEY, String(packCBZ))
       localStorage.setItem(SHOW_BROWSER_KEY, String(showBrowser))
       localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
     } catch {
@@ -235,6 +239,8 @@
   }
 
   async function start() {
+    if (running) return
+    running = true
     error = ''
     done = null
     last = null
@@ -254,11 +260,11 @@
           showBrowser,
           folderMode,
           convertWebP,
-          packCBZ,
+          packCBZ: false,
         }),
       )
-      running = true
     } catch (e) {
+      running = false
       rowStatuses = {}
       error = String(e)
     }
@@ -298,12 +304,25 @@
   const chapterNav = $derived(sameSeriesNeighbors(activeFolder || folder, folder, subfolders))
 
   async function switchReaderChapter(path: string) {
-    activeFolder = path
-    await refresh()
+    let listedFiles: string[] = []
+    let listedFolders: main.FolderEntry[] = []
+    try {
+      ;[listedFiles, listedFolders] = await Promise.all([
+        ListImages(path),
+        ListFolders(folder),
+      ])
+    } catch {
+      listedFiles = []
+      listedFolders = []
+    }
     readerStart = 0
+    activeFolder = path
+    files = listedFiles
+    subfolders = listedFolders
   }
 
   const bookmarkIndex = $derived.by(() => {
+    void bookmarkVersion
     if (!activeFolder || !files.length) return null
     const bm = getBookmark(activeFolder)
     if (!bm) return null
@@ -378,10 +397,6 @@
         <input type="checkbox" bind:checked={convertWebP} disabled={running} />
         Convert to WebP to save space
       </label>
-      <label class="check" title="Create a .cbz comic archive next to each downloaded folder.">
-        <input type="checkbox" bind:checked={packCBZ} disabled={running} />
-        Pack as CBZ archive
-      </label>
       <label class="check" title="Some sites ask you to confirm you are human. Show the window to do that by hand; it is remembered afterwards.">
         <input type="checkbox" bind:checked={showBrowser} disabled={running} />
         Show browser window
@@ -427,7 +442,10 @@
     nextChapter={chapterNav.next}
     onchapter={switchReaderChapter}
     start={Math.min(readerStart, files.length - 1)}
-    onclose={() => (readerStart = null)}
+    onclose={() => {
+      readerStart = null
+      bookmarkVersion++
+    }}
   />
 {/if}
 

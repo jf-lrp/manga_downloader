@@ -76,7 +76,7 @@ func ExistingHashes(dir string) map[string]bool {
 
 	var imageFiles []string
 	for _, e := range entries {
-		if !e.IsDir() && isViewable(e.Name()) {
+		if e.Type().IsRegular() && isViewable(e.Name()) {
 			imageFiles = append(imageFiles, e.Name())
 		}
 	}

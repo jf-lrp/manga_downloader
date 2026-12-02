@@ -1,11 +1,13 @@
 // Images in the output folder are served by the Go folderServer.
-export function fileURL(name: string): string {
-  return `/files/${encodeURIComponent(name)}`
+export function fileURL(name: string, folder?: string): string {
+  const base = `/files/${encodeURIComponent(name)}`
+  return folder ? `${base}?d=${encodeURIComponent(folder)}` : base
 }
 
 // thumbURL is a small cached preview for the grid; the reader uses fileURL.
-export function thumbURL(name: string): string {
-  return `/thumbs/${encodeURIComponent(name)}`
+export function thumbURL(name: string, folder?: string): string {
+  const base = `/thumbs/${encodeURIComponent(name)}`
+  return folder ? `${base}?d=${encodeURIComponent(folder)}` : base
 }
 
 // pageNumber reads the number a saved file name starts with, as in "003.jpg".

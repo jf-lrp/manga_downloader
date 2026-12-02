@@ -191,3 +191,32 @@ func TestDeleteAndRenumberImages(t *testing.T) {
 		t.Errorf("notes.txt should remain untouched: %v", err)
 	}
 }
+
+func TestIsSafeImageNameRejectsReservedNames(t *testing.T) {
+	for _, bad := range []string{"CON.jpg", "nul.png", "COM1.webp", "lpt9.avif"} {
+		if isSafeImageName(bad) {
+			t.Errorf("isSafeImageName(%q) = true, want false", bad)
+		}
+	}
+	if !isSafeImageName("001.jpg") {
+		t.Errorf("isSafeImageName(%q) = false, want true", "001.jpg")
+	}
+}
+
+func TestServeHTTPRejectsNonRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	// A directory with an image extension is not a regular file.
+	if err := os.Mkdir(filepath.Join(dir, "dir.jpg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := NewApp()
+	a.files.setDir(dir)
+
+	for _, path := range []string{"/files/dir.jpg", "/thumbs/dir.jpg", "/files/CON.jpg"} {
+		rec := httptest.NewRecorder()
+		a.files.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: code = %d, want 404", path, rec.Code)
+		}
+	}
+}
