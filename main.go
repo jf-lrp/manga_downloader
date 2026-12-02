@@ -43,9 +43,7 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 17, G: 18, B: 22, A: 1},
 		Windows: &windows.Options{
 			WebviewUserDataPath: webviewDataDir(),
-			// The installer looks for this class to tell whether the app is
-			// open; keep it in step with build/windows/installer/project.nsi.
-			WindowClassName: "MangaDownloaderWindow",
+			WindowClassName:     "MangaDownloaderWindow",
 		},
 		OnStartup:  app.startup,
 		OnShutdown: app.shutdown,

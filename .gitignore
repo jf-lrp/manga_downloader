@@ -3,5 +3,3 @@ node_modules
 frontend/dist
 frontend/package.json.md5
 release/
-build/windows/installer/wails_tools.nsh
-build/windows/installer/tmp/

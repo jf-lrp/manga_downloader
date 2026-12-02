@@ -1,114 +1,140 @@
 # Manga Downloader
 
-A small Windows app that downloads every page of one or more manga chapters into a single folder, numbered in reading order, with a built-in viewer to read them.
+A lightweight Windows desktop app for downloading manga and manhwa from **MangaFire** and **Comix** in reading order, with a built-in viewer and reader.
 
-> **Supported sites:** currently only **mangafire** and **comix** (any domain ending, such as `mangafire.to` or `comix.to`). Other sites are not supported yet.
+> **Supported sites:** **MangaFire** and **Comix** (any domain ending, such as `mangafire.to` or `comix.to`). Other sites are not supported.
 
-## Requirements
+### Requirements
+- **Windows 10 or 11** (64-bit)
+- **Microsoft Edge** (included with Windows) — or Google Chrome, Brave, Vivaldi, or Chromium. No extra downloads or runtimes needed.
 
-- Windows 10 or 11
-- Microsoft Edge (installed with Windows), Google Chrome, Brave, Vivaldi, or Chromium. The app uses the browser in the background to load the reader pages; nothing else needs installing.
+---
 
-## Install
+## How to Download
 
-Each release on GitHub has two downloads:
+1. Go to the [Releases](https://github.com/jf-lrp/manga_downloader/releases) page.
+2. Under the latest release, download **`manga_downloader-<version>-windows-x64.exe`**.
+3. Save it anywhere you like (e.g., `Desktop`, `Downloads`, or a `Tools` folder) and double-click to run — no installer needed.
 
-- **Installer** (`manga_downloader-<version>-windows-x64-installer.exe`): installs for your Windows user only, without an admin prompt, into `%LocalAppData%\Programs\Manga Downloader`, and adds a Start-menu entry. To update, run the newer installer; your settings are kept.
-- **Portable exe** (`manga_downloader-<version>-windows-x64.exe`): runs without installing. Settings are shared with the installed version.
+> **Windows SmartScreen:** Because the app is not code-signed, Windows may show *"Windows protected your PC"* the first time you run it. Click **More info** → **Run anyway**.
 
-Neither is code-signed, so Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**.
+- **Updating:** Download the newer `.exe` and replace the old one. All your settings, queues, bookmarks, and saved browser cookies carry over automatically in `%AppData%\manga_downloader` and `%LocalAppData%\manga_downloader`.
+- **Removing:** Delete the `.exe` (and optionally delete `%AppData%\manga_downloader` and `%LocalAppData%\manga_downloader`).
+- *(Optional)* Verify the download against `SHA256SUMS.txt` in PowerShell:
+  ```powershell
+  (Get-FileHash .\manga_downloader-<version>-windows-x64.exe -Algorithm SHA256).Hash.ToLower()
+  ```
 
-To uninstall, use **Settings → Apps → Installed apps → Manga Downloader → Uninstall**. This also removes the app's settings, browser profile and thumbnail cache. Close the app first; the installer and uninstaller stop if it is running.
+---
 
-## Using it
+## How to Use
 
-1. **Add pages.** Paste one or more chapter or volume links into the box and press Enter or **Add**. Pasting several lines adds one row per line, skipping duplicates. Drag rows to change their order; a badge shows which site each link is from, and rows show live progress while downloading (**Clear completed** removes finished rows). The queue is remembered between runs.
-2. **Choose where to save.** The default is `Downloads\downloaded_images`. Use **Browse…** to pick another folder.
-3. **Download.** Press **Download**. The bar at the bottom shows discovery and download progress, then a summary of what was found, saved, skipped and failed. **Details** lists every skipped or failed image with the reason, and **Retry failed** re-queues any pages that failed.
+### 1. Add Manga Links
+You can add links in two ways:
+- **Paste a Series / Title URL** *(e.g. `https://mangafire.to/title/...` or `https://comix.to/title/...`)*:
+  - A **Series Picker** opens automatically so you can choose either **Chapters** or **Volumes** (one type per selection).
+  - Select individual items, `Shift+click` a range, type a range like `1-10, 15`, search by title/number, or filter by scanlation group on Comix, then click **Add selected**.
+- **Paste Chapter / Volume URLs directly:**
+  - Paste one URL (or multiple lines at once) into the box and press **Enter** or **Add**.
+  - Drag rows to reorder; click **Pick…** on any queued series URL to open the picker later.
 
-### What you get
+### 2. Choose Save Folder & Layout
+- Click **Browse…** to choose your root folder (defaults to `Downloads\downloaded_images`).
+- Pick how downloaded folders are organized:
+  - **`\Series\Part\`** *(default)* — creates `<Root>\<Series>\Chapter X\` or `<Root>\<Series>\Volume X\`.
+  - **`\Series\`** — saves all selected links for that series into `<Root>\<Series>\`.
+  - **`Current folder`** — saves pages directly into `<Root>\`.
 
-- **Folders** organizes downloads into **Series \ Ch** (`Series\Chapter 1\` or `Series\Volume 1\`, default), **Series**, or **None** (directly in the chosen folder).
-- Pages inside each folder are numbered in reading order: `001.jpg`, `002.jpg`, … If a folder already has numbered files, numbering **continues after the highest one**.
-- Each folder uses **one file type**. By default, mismatched types are converted to the most common type; ticking **Convert to WebP to save space** converts saved pages to WebP instead.
-- Duplicate images within the same folder are saved once.
+### 3. Optional Settings
+- **Filters:** Skip images smaller than a set file size or pixel width/height, or restrict file types (off by default).
+- **Convert to WebP to save space:** Re-encodes saved pages as WebP (85% quality).
+- **Show browser window:** Opens the browser visibly in case a site asks you to confirm you are human (your session is saved afterward).
 
-### Options
+### 4. Download
+- Click **Download**. Pages save in reading order (`001.jpg`, `002.jpg`, …), continuing cleanly after the highest existing page number in that folder.
+- Completed links clear automatically after a successful download so you don't re-download by mistake; failed links stay queued with **Retry failed**.
+- Re-downloading into the same folder skips duplicate images using a hidden `.manga_downloader.json` file inside that folder.
 
-- **Folders**: choose **Series \ Ch**, **Series**, or **None**.
-- **Filters**: skip images below a minimum file size or width/height, or keep only some file types. Off by default.
-- **Convert to WebP to save space**: re-encode pages as WebP (85% quality) to reduce disk usage.
-- **Pack as CBZ archive**: create a `.cbz` archive (with `ComicInfo.xml`) next to each downloaded folder.
-- **Show browser window**: shows the browser while it loads pages, in case a site asks you to confirm you are human. That check is remembered afterwards.
-- **Settings** (gear icon): adjust concurrent downloads (`1–8`), pick a custom browser executable, or open the app's logs folder.
-- **Theme**: the sun/moon button switches between dark and light.
+### Built-in Viewer & Reader
+The right side updates live as pages finish downloading:
+- **Browse & manage:** Use the top dropdown to switch between **Root** and downloaded subfolders. Click **Select** (click or `Shift+click` tiles) to **Delete** or **Delete & renumber** pages, or click **Open folder** to open in Explorer.
+- **Resume reading:** Click **Resume p. X** to jump back to your saved bookmark for that folder, or click any thumbnail to open the **Reader**.
 
-### Viewer
+**Reader Controls & Shortcuts**
 
-The right side shows the images in the chosen folder (with a dropdown to switch between downloaded chapter/volume folders), filling in live during a download. Use **Open folder**, **Export CBZ…**, or **Select** (click or Shift+click tiles to **Delete** or **Delete & renumber**), or click **Resume p. X** to continue where you left off. Click any thumbnail to open the reader:
-
-- **Strip** scrolls through all pages; **Single** shows one page at a time with an **LTR / RTL** toggle.
-- ← → / Page Up / Page Down / Space turn pages in single mode (flipped in **RTL**); clicking the left third of a page goes back in **LTR** or forward in **RTL**.
-- **Fit width** / **Fit height**, zoom with **+** / **−** (or `+`, `-`, `0`, or `Ctrl + Wheel`).
-- Click the page counter in the header to jump to a page; press **F** for fullscreen; **Esc** closes the reader.
-
-## Troubleshooting
-
-- **"the reader did not appear" or "pages … did not load"**: the site may be slow, or may have changed its reader. Try again; if it keeps failing, the app needs updating for the site's new layout.
-- **A site keeps blocking the download**: tick **Show browser window**, start again, and complete the site's check in the window that opens.
-- **mangafire**: both paged and long-strip reading modes are supported.
-- **Reset the app's browser** (cookies, site settings): close the app and delete `%LocalAppData%\manga_downloader\browser`.
-- **Where the app keeps its data:** settings in `%AppData%\manga_downloader`; the browser profile and thumbnail cache in `%LocalAppData%\manga_downloader`.
-
-## How it works
-
-Both sites build their readers with JavaScript and sign their requests, so a plain download of the page finds no images. The app starts the installed Edge (or Chrome) headless and drives it over the DevTools protocol. For each link it opens the page in a tab and lets the site's own reader load every page: it scrolls comix's long strip, and steps through mangafire's paged or long-strip reader. Meanwhile it records the image data the browser receives. Pages are saved from those recorded bytes, in reading order, so nothing is downloaded twice.
-
-## Building from source
-
-Requires Go 1.25+, Node 20+ and the Wails CLI:
-
-```
-go install github.com/wailsapp/wails/v2/cmd/wails@latest
-```
-
-Then:
-
-```
-wails build                          # builds build\bin\manga_downloader.exe
-go test ./...                        # Go unit tests; the browser tests need Edge or Chrome
-npm --prefix frontend run test       # frontend unit tests
-```
-
-To also build the installer, install [NSIS](https://nsis.sourceforge.io/) (`winget install NSIS.NSIS`) so that `makensis` is on the `PATH`, then:
-
-```
-wails build -clean -trimpath -nsis   # also builds build\bin\manga_downloader-amd64-installer.exe
-```
-
-The installer is configured in `build/windows/installer/project.nsi`. Wails regenerates `wails_tools.nsh` and the `tmp` folder next to it on every installer build, so they are not tracked.
-
-`wails dev` does not work with Wails 2.17 on this project: the dev window is rejected by Wails' host check. Use `wails build` and run the exe instead.
-
-The site adapters have live tests that load real pages. They only run when given a link:
-
-```powershell
-$env:MANGA_LIVE_COMIX = "https://comix.to/title/..."
-$env:MANGA_LIVE_MANGAFIRE = "https://mangafire.to/title/..."
-go test ./internal/sites/ -run Live -v
-```
-
-### Layout
-
-| Path | What it does |
+| Shortcut / Control | Action |
 | --- | --- |
-| `app.go`, `files.go` | Methods the UI calls, folder management, and serving images to the viewer |
-| `internal/source` | Reads each link with plain HTTP or the browser, and hands images to the job |
-| `internal/browser` | Finds and drives Edge/Chrome/Brave/Vivaldi, captures image responses, converts formats |
-| `internal/sites` | Per-site adapters (`comix.go`, `mangafire.go`) and the generic scroller |
-| `internal/job` | The pipeline: ordering, concurrent downloads, filters, numbering, one file type |
-| `internal/archive`, `internal/settings`, `internal/applog` | CBZ export, persisted app settings, and rotating diagnostic logs |
-| `internal/extract`, `internal/naming`, `internal/fetch`, `internal/convert` | HTML image extraction, file names, HTTP client, format conversion |
-| `frontend/` | Svelte UI: page list, folder, filters, settings, status bar, viewer and reader |
+| **Strip** / **Single** / **Double** | Vertical scroll, single page, or two-page spread (with **Cover** offset + auto-solo wide pages) |
+| **LTR** / **RTL** & **Fit width** / **Fit height** | Reading direction and page scaling |
+| `←` / `→` or click left/right edge | Previous / Next page (flipped in **RTL**) |
+| `Page Up` / `Page Down` / `Space` | Previous / Next page |
+| `[` / `]` | Previous / Next chapter in the same series |
+| `+` / `-` / `0` or `Ctrl + Wheel` | Zoom in / out / reset |
+| Click page counter (`3 / 24`) | Jump directly to a page |
+| `F` | Toggle fullscreen |
+| `H` | Hide / show toolbar (auto-hides in fullscreen; hover top edge to reveal) |
+| `Esc` | Close reader |
 
-Adding a site means adding one adapter in `internal/sites`.
+### App Settings & Troubleshooting
+Click the **gear icon** (top left) to adjust concurrent downloads (**1–8** workers), pick a custom browser `.exe`, or open `%LocalAppData%\manga_downloader\logs\app.log`. The **sun/moon icon** switches between dark and light themes.
+
+- **Blocked or timing out on a site:** Tick **Show browser window** and try again (works for both the Series Picker and downloads) to pass any human verification check.
+- **"Access denied" when saving:** Check **Windows Security → Ransomware protection → Controlled folder access** if saving into `Downloads` or `Documents`, or choose a different folder.
+- **Reset saved site cookies:** Close the app and delete `%LocalAppData%\manga_downloader\browser`.
+
+---
+
+## Developer Setup
+
+### Prerequisites
+- **Windows 10 or 11**
+- **Go 1.25+**
+- **Node.js 20+** (with npm)
+- **Wails CLI v2.17.0**:
+  ```powershell
+  go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.0
+  ```
+- **Microsoft Edge** or **Google Chrome** (required by browser/site integration tests)
+
+### Build & Run
+```powershell
+git clone https://github.com/jf-lrp/manga_downloader.git
+cd manga_downloader
+npm --prefix frontend ci
+wails build
+```
+The compiled executable is written to `build\bin\manga_downloader.exe`.
+
+> **Note:** Use `wails build` and run `build\bin\manga_downloader.exe` rather than `wails dev` (Wails 2.17's dev server host check rejects the dev window in this configuration). If you change exported Go methods on `App`, run `wails generate module` (also run automatically by `wails build`) before checking TypeScript types.
+
+### Tests & Checks
+```powershell
+go vet ./...
+go test -count=1 ./...
+npm --prefix frontend run check
+npm --prefix frontend run test
+```
+
+> **Live adapter tests** (optional — fetches real pages from MangaFire/Comix):
+> ```powershell
+> $env:MANGA_LIVE_MANGAFIRE = "https://mangafire.to/title/.../chapter/..."
+> $env:MANGA_LIVE_MANGAFIRE_SERIES = "https://mangafire.to/title/..."
+> $env:MANGA_LIVE_COMIX = "https://comix.to/title/.../..."
+> $env:MANGA_LIVE_COMIX_SERIES = "https://comix.to/title/..."
+> go test -v -count=1 ./internal/sites -run Live
+> ```
+
+### Project Layout
+
+| Path | Purpose |
+| --- | --- |
+| `main.go`, `app.go`, `files.go` | Wails entrypoint, app bindings, folder operations, and `/files/` + `/thumbs/` HTTP handler |
+| `internal/source` | Page discovery & fetching coordinator (plain HTTP vs. headless/visible browser) |
+| `internal/browser` | Chromium launcher/controller, response image capture, disk spill, and WebP conversion |
+| `internal/sites` | Per-site adapters (`mangafire.go`, `comix.go`, `generic.go`) and series chapter/volume listing |
+| `internal/job` | Concurrent download pipeline, filtering, ordering, format unification |
+| `internal/dedup`, `internal/naming` | Hidden per-folder SHA-256 manifest, Windows-safe titles & page numbering |
+| `internal/settings`, `internal/applog`, `internal/thumbs` | Persisted settings, rotating logs, and LRU thumbnail cache |
+| `frontend/` | Svelte 5 + TypeScript UI (`App.svelte`, `SeriesModal`, `Viewer`, `Reader`, `SettingsModal`, etc.) |
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
