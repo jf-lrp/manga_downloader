@@ -28,10 +28,10 @@ func newSite(t *testing.T) *site {
 	s := &site{hits: make(map[string]int)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/static.html", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`<img src="/img/a.png">`))
+		w.Write([]byte(`<title>My Manga - Chapter 1</title><img src="/img/a.png">`))
 	})
 	mux.HandleFunc("/scripted.html", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`<body><script>
+		w.Write([]byte(`<head><title>Scripted - Chapter 2</title></head><body><script>
 			const img = document.createElement('img'); img.src = '/img/b.png'; document.body.append(img)
 		</script></body>`))
 	})
@@ -65,6 +65,9 @@ func TestDiscoverStaticPageSkipsBrowser(t *testing.T) {
 	if src.browser != nil {
 		t.Error("the browser started for a page that plain HTML handles")
 	}
+	if got := src.Title(srv.URL + "/static.html"); got != "My Manga - Chapter 1" {
+		t.Errorf("Title = %q", got)
+	}
 }
 
 func TestDiscoverFallsBackToBrowser(t *testing.T) {
@@ -80,6 +83,9 @@ func TestDiscoverFallsBackToBrowser(t *testing.T) {
 	want := srv.URL + "/img/b.png"
 	if err != nil || !reflect.DeepEqual(urls, []string{want}) {
 		t.Fatalf("Discover = %q, %v; want [%s]", urls, err, want)
+	}
+	if got := src.Title(srv.URL + "/scripted.html"); got != "Scripted - Chapter 2" {
+		t.Errorf("Title = %q", got)
 	}
 
 	img, err := src.Fetch(ctx, want, srv.URL+"/scripted.html")

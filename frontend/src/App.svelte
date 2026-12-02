@@ -1,23 +1,36 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import { CancelJob, DefaultFolder, ListImages, StartJob } from '../wailsjs/go/main/App'
+  import { onMount, untrack } from 'svelte'
+  import { CancelJob, DefaultFolder, ListFolders, ListImages, StartJob } from '../wailsjs/go/main/App'
   import { main } from '../wailsjs/go/models'
   import { EventsOn, WindowSetDarkTheme, WindowSetLightTheme } from '../wailsjs/runtime/runtime'
   import Filters, { type FilterValues } from './components/Filters.svelte'
   import OutputPicker from './components/OutputPicker.svelte'
   import Reader from './components/Reader.svelte'
+  import SeriesModal from './components/SeriesModal.svelte'
+  import SettingsModal from './components/SettingsModal.svelte'
   import StatusBar from './components/StatusBar.svelte'
   import UrlList from './components/UrlList.svelte'
   import Viewer from './components/Viewer.svelte'
-  import type { JobDone, JobEvent } from './lib/types'
+  import { getBookmark } from './lib/bookmarks'
+  import { sameSeriesNeighbors } from './lib/chapters'
+  import type { FolderMode, JobDone, JobEvent, RowStatus } from './lib/types'
 
+  const URLS_KEY = 'urlQueue'
   const FOLDER_KEY = 'outputFolder'
+  const FOLDER_MODE_KEY = 'folderMode'
+  const CONVERT_WEBP_KEY = 'convertWebP'
+  const PACK_CBZ_KEY = 'packCBZ'
   const SHOW_BROWSER_KEY = 'showBrowser'
   const FILTERS_KEY = 'filters'
   const THEME_KEY = 'theme'
 
   let urls = $state<string[]>([])
   let folder = $state('')
+  let activeFolder = $state('')
+  let subfolders = $state<main.FolderEntry[]>([])
+  let folderMode = $state<FolderMode>('nested')
+  let convertWebP = $state(false)
+  let packCBZ = $state(false)
   let showBrowser = $state(false)
   let theme = $state<'dark' | 'light'>('dark')
   let filters = $state<FilterValues>({ minKB: 0, minWidth: 0, minHeight: 0, types: [] })
@@ -27,11 +40,26 @@
   let done = $state<JobDone | null>(null)
   let error = $state('')
   let files = $state<string[]>([])
+  let rowStatuses = $state<Record<number, RowStatus>>({})
   let readerStart = $state<number | null>(null)
+  let showSettings = $state(false)
+  let seriesModalURL = $state<string | null>(null)
+  let lastUrlsSig = ''
 
   onMount(() => {
     loadFolder()
     try {
+      const savedUrls = JSON.parse(localStorage.getItem(URLS_KEY) ?? 'null')
+      if (Array.isArray(savedUrls)) {
+        urls = savedUrls.filter((u): u is string => typeof u === 'string' && u.trim() !== '')
+        lastUrlsSig = JSON.stringify(urls)
+      }
+      const savedMode = localStorage.getItem(FOLDER_MODE_KEY)
+      if (savedMode === 'nested' || savedMode === 'series' || savedMode === 'none') {
+        folderMode = savedMode
+      }
+      convertWebP = localStorage.getItem(CONVERT_WEBP_KEY) === 'true'
+      packCBZ = localStorage.getItem(PACK_CBZ_KEY) === 'true'
       showBrowser = localStorage.getItem(SHOW_BROWSER_KEY) === 'true'
       if (localStorage.getItem(THEME_KEY) === 'light') theme = 'light'
       const saved = JSON.parse(localStorage.getItem(FILTERS_KEY) ?? 'null')
@@ -41,12 +69,22 @@
     }
     const offEvent = EventsOn('job:event', (ev: JobEvent) => {
       last = ev
-      if (ev.kind === 'saved' && ev.file) files = [...files, ev.file]
-      if (ev.kind === 'converted' && ev.file) files = files.map((f) => (f === ev.previous ? ev.file! : f))
+      updateRowStatus(ev)
+      if (ev.dir && ev.dir !== activeFolder) {
+        activeFolder = ev.dir
+        files = []
+      }
+      if (ev.kind === 'saved' && ev.file && (!ev.dir || ev.dir === activeFolder)) {
+        files = [...files, ev.file]
+      }
+      if (ev.kind === 'converted' && ev.file && (!ev.dir || ev.dir === activeFolder)) {
+        files = files.map((f) => (f === ev.previous ? ev.file! : f))
+      }
     })
     const offDone = EventsOn('job:done', (d: JobDone) => {
       done = d
       running = cancelling = false
+      finalizeRowStatuses(d)
       refresh()
     })
     return () => {
@@ -54,6 +92,59 @@
       offDone()
     }
   })
+
+  function updateRowStatus(ev: JobEvent) {
+    const idx = ev.link - 1
+    if (idx < 0) return
+    const prev = rowStatuses[idx] ?? { state: 'pending', done: 0, total: 0, saved: 0 }
+    if (ev.kind === 'discovering') {
+      rowStatuses = {
+        ...rowStatuses,
+        [idx]: { ...prev, state: 'reading', done: ev.done, total: ev.total },
+      }
+    } else if (ev.kind === 'saved' || ev.kind === 'skipped' || ev.kind === 'failed') {
+      rowStatuses = {
+        ...rowStatuses,
+        [idx]: {
+          ...prev,
+          state: 'downloading',
+          done: ev.done,
+          total: ev.total,
+          saved: ev.kind === 'saved' ? prev.saved + 1 : prev.saved,
+        },
+      }
+    }
+  }
+
+  function finalizeRowStatuses(d: JobDone) {
+    const failedSet = new Set(d.result?.failedPages ?? [])
+    if (!d.cancelled && !d.error) {
+      const remainingUrls: string[] = []
+      const remainingStatuses: Record<number, RowStatus> = {}
+      urls.forEach((u) => {
+        if (!failedSet.has(u)) return
+        const idx = remainingUrls.length
+        const prob = d.result?.failed?.find((p) => p.url === u)
+        remainingUrls.push(u)
+        remainingStatuses[idx] = { state: 'failed', done: 0, total: 0, saved: 0, error: prob?.reason }
+      })
+      urls = remainingUrls
+      lastUrlsSig = JSON.stringify(urls)
+      rowStatuses = remainingStatuses
+      return
+    }
+    const next: Record<number, RowStatus> = {}
+    urls.forEach((u, i) => {
+      const cur = rowStatuses[i]
+      if (failedSet.has(u)) {
+        const prob = d.result?.failed?.find((p) => p.url === u)
+        next[i] = { state: 'failed', done: 0, total: 0, saved: 0, error: prob?.reason }
+      } else if (cur && cur.state !== 'pending') {
+        next[i] = { ...cur, state: 'done' }
+      }
+    })
+    rowStatuses = next
+  }
 
   async function loadFolder() {
     try {
@@ -65,6 +156,21 @@
   }
 
   $effect(() => {
+    const sig = JSON.stringify(urls)
+    if (!running && sig !== lastUrlsSig) {
+      lastUrlsSig = sig
+      untrack(() => {
+        rowStatuses = {}
+      })
+    }
+    try {
+      localStorage.setItem(URLS_KEY, sig)
+    } catch {
+      // Remembering the queue is a convenience only.
+    }
+  })
+
+  $effect(() => {
     try {
       if (folder) localStorage.setItem(FOLDER_KEY, folder)
     } catch {
@@ -74,6 +180,9 @@
 
   $effect(() => {
     try {
+      localStorage.setItem(FOLDER_MODE_KEY, folderMode)
+      localStorage.setItem(CONVERT_WEBP_KEY, String(convertWebP))
+      localStorage.setItem(PACK_CBZ_KEY, String(packCBZ))
       localStorage.setItem(SHOW_BROWSER_KEY, String(showBrowser))
       localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
     } catch {
@@ -93,29 +202,64 @@
     }
   })
 
-  // Reload the viewer when the folder changes, after typing pauses.
+  // Reload the viewer when the root folder changes, after typing pauses.
   $effect(() => {
     if (!folder) return
-    const timer = setTimeout(refresh, 300)
+    const currentRoot = folder
+    const timer = setTimeout(() => {
+      activeFolder = currentRoot
+      refresh()
+    }, 300)
     return () => clearTimeout(timer)
   })
 
   async function refresh() {
+    if (!folder) return
+    const target = activeFolder || folder
     try {
-      files = await ListImages(folder)
+      const [listedFiles, listedFolders] = await Promise.all([
+        ListImages(target),
+        ListFolders(folder),
+      ])
+      files = listedFiles
+      subfolders = listedFolders
     } catch {
       files = []
+      subfolders = []
     }
+  }
+
+  async function selectFolder(path: string) {
+    activeFolder = path
+    await refresh()
   }
 
   async function start() {
     error = ''
     done = null
     last = null
+    activeFolder = folder
+    const initial: Record<number, RowStatus> = {}
+    urls.forEach((_, i) => {
+      initial[i] = { state: 'pending', done: 0, total: 0, saved: 0 }
+    })
+    rowStatuses = initial
     try {
-      await StartJob(urls, new main.JobOptions({ outputDir: folder, ...filters, showBrowser }))
+      await refresh()
+      await StartJob(
+        urls,
+        new main.JobOptions({
+          outputDir: folder,
+          ...filters,
+          showBrowser,
+          folderMode,
+          convertWebP,
+          packCBZ,
+        }),
+      )
       running = true
     } catch (e) {
+      rowStatuses = {}
       error = String(e)
     }
   }
@@ -124,37 +268,125 @@
     cancelling = true
     CancelJob()
   }
+
+  function retryFailed(pages: string[]) {
+    urls = [...pages]
+    lastUrlsSig = JSON.stringify(urls)
+    start()
+  }
+
+  function clearCompleted() {
+    urls = urls.filter((_, i) => rowStatuses[i]?.state !== 'done')
+    lastUrlsSig = JSON.stringify(urls)
+    rowStatuses = {}
+  }
+
+  function addSeriesItems(picked: string[]) {
+    const sourceURL = seriesModalURL
+    seriesModalURL = null
+    if (!picked.length) return
+    const filtered = sourceURL ? urls.filter((u) => u !== sourceURL) : urls
+    const existing = new Set(filtered)
+    const added = picked.filter((u) => {
+      if (existing.has(u)) return false
+      existing.add(u)
+      return true
+    })
+    urls = [...filtered, ...added]
+  }
+
+  const chapterNav = $derived(sameSeriesNeighbors(activeFolder || folder, folder, subfolders))
+
+  async function switchReaderChapter(path: string) {
+    activeFolder = path
+    await refresh()
+    readerStart = 0
+  }
+
+  const bookmarkIndex = $derived.by(() => {
+    if (!activeFolder || !files.length) return null
+    const bm = getBookmark(activeFolder)
+    if (!bm) return null
+    const byName = files.indexOf(bm.file)
+    if (byName >= 0) return byName
+    if (bm.index >= 0 && bm.index < files.length) return bm.index
+    return null
+  })
 </script>
 
 <div class="app">
   <aside>
     <header>
       <h1>Manga Downloader</h1>
-      <button
-        class="ghost icon"
-        aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-        title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-        onclick={() => (theme = theme === 'dark' ? 'light' : 'dark')}
-      >
-        {#if theme === 'dark'}
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="4" />
-            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-          </svg>
-        {:else}
+      <div class="header-icons">
+        <button
+          class="ghost icon"
+          aria-label="Settings"
+          title="Settings"
+          disabled={running}
+          onclick={() => (showSettings = true)}
+        >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
           </svg>
-        {/if}
-      </button>
+        </button>
+        <button
+          class="ghost icon"
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          onclick={() => (theme = theme === 'dark' ? 'light' : 'dark')}
+        >
+          {#if theme === 'dark'}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+            </svg>
+          {:else}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+            </svg>
+          {/if}
+        </button>
+      </div>
     </header>
-    <UrlList bind:urls disabled={running} />
+    <UrlList
+      bind:urls
+      disabled={running}
+      statuses={rowStatuses}
+      onclearcompleted={clearCompleted}
+      onseries={(u) => (seriesModalURL = u)}
+    />
     <OutputPicker bind:folder disabled={running} />
+    <div class="field-group">
+      <span class="label">Folders</span>
+      <div class="seg" role="group" aria-label="Folder organization">
+        <button class:on={folderMode === 'nested'} disabled={running} onclick={() => (folderMode = 'nested')} title="Save into \Series\Chapter X\ or \Series\Volume X\">
+          \Series\Part\
+        </button>
+        <button class:on={folderMode === 'series'} disabled={running} onclick={() => (folderMode = 'series')} title="Save all pages into \Series\">
+          \Series\
+        </button>
+        <button class:on={folderMode === 'none'} disabled={running} onclick={() => (folderMode = 'none')} title="Save directly into the chosen folder">
+          Current folder
+        </button>
+      </div>
+    </div>
     <Filters bind:filters disabled={running} />
-    <label class="check" title="Some sites ask you to confirm you are human. Show the window to do that by hand; it is remembered afterwards.">
-      <input type="checkbox" bind:checked={showBrowser} disabled={running} />
-      Show browser window
-    </label>
+    <div class="checks">
+      <label class="check" title="Re-encode saved pages as WebP (85% quality) to reduce disk usage.">
+        <input type="checkbox" bind:checked={convertWebP} disabled={running} />
+        Convert to WebP to save space
+      </label>
+      <label class="check" title="Create a .cbz comic archive next to each downloaded folder.">
+        <input type="checkbox" bind:checked={packCBZ} disabled={running} />
+        Pack as CBZ archive
+      </label>
+      <label class="check" title="Some sites ask you to confirm you are human. Show the window to do that by hand; it is remembered afterwards.">
+        <input type="checkbox" bind:checked={showBrowser} disabled={running} />
+        Show browser window
+      </label>
+    </div>
     <div class="actions">
       {#if running}
         <button class="wide" onclick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button>
@@ -167,16 +399,49 @@
   </aside>
 
   <main>
-    <Viewer {files} live={running} onrefresh={refresh} onopen={(i) => (readerStart = i)} />
+    <Viewer
+      folder={activeFolder || folder}
+      rootFolder={folder}
+      {subfolders}
+      {files}
+      live={running}
+      bookmarkPage={bookmarkIndex !== null ? bookmarkIndex + 1 : null}
+      onselectfolder={selectFolder}
+      onresume={() => bookmarkIndex !== null && (readerStart = bookmarkIndex)}
+      onrefresh={refresh}
+      onopen={(i) => (readerStart = i)}
+    />
   </main>
 
   <div class="status">
-    <StatusBar {running} {last} {done} {error} />
+    <StatusBar {running} {last} {done} {error} onretry={retryFailed} />
   </div>
 </div>
 
 {#if readerStart !== null && files.length}
-  <Reader {files} start={Math.min(readerStart, files.length - 1)} onclose={() => (readerStart = null)} />
+  <Reader
+    {files}
+    folder={activeFolder || folder}
+    chapterName={chapterNav.current?.name ?? ''}
+    prevChapter={chapterNav.prev}
+    nextChapter={chapterNav.next}
+    onchapter={switchReaderChapter}
+    start={Math.min(readerStart, files.length - 1)}
+    onclose={() => (readerStart = null)}
+  />
+{/if}
+
+{#if showSettings}
+  <SettingsModal onclose={() => (showSettings = false)} />
+{/if}
+
+{#if seriesModalURL}
+  <SeriesModal
+    seriesURL={seriesModalURL}
+    {showBrowser}
+    onadd={addSeriesItems}
+    onclose={() => (seriesModalURL = null)}
+  />
 {/if}
 
 <style>
@@ -205,6 +470,12 @@
     justify-content: space-between;
   }
 
+  .header-icons {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   aside header .icon {
     color: var(--text-muted);
   }
@@ -222,11 +493,48 @@
     min-height: 160px;
   }
 
+  .field-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .seg {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    padding: 3px;
+    background: var(--raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .seg button {
+    height: 28px;
+    padding: 0 6px;
+    font-size: 12px;
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    color: var(--text-muted);
+  }
+
+  .seg button.on {
+    background: var(--hover);
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .checks {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
   .check {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: -12px;
     color: var(--text-muted);
     cursor: pointer;
   }

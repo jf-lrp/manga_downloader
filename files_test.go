@@ -115,3 +115,79 @@ func TestServeThumbnails(t *testing.T) {
 		t.Errorf("escaping name: %d, want 404", rec.Code)
 	}
 }
+
+func TestListFolders(t *testing.T) {
+	root := t.TempDir()
+	ch1 := filepath.Join(root, "Young Maid Sisters", "Chapter 1")
+	ch2 := filepath.Join(root, "Young Maid Sisters", "Chapter 2")
+	ch10 := filepath.Join(root, "Young Maid Sisters", "Chapter 10")
+	empty := filepath.Join(root, "Young Maid Sisters", "Empty")
+	flat := filepath.Join(root, "One Shot")
+	for _, d := range []string{ch1, ch2, ch10, empty, flat} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(ch1, "001.jpg"),
+		filepath.Join(ch1, "002.jpg"),
+		filepath.Join(ch2, "001.jpg"),
+		filepath.Join(ch10, "001.jpg"),
+		filepath.Join(flat, "001.png"),
+		filepath.Join(empty, "notes.txt"),
+	} {
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := NewApp().ListFolders(root)
+	if err != nil {
+		t.Fatalf("ListFolders: %v", err)
+	}
+	want := []FolderEntry{
+		{Name: "One Shot", Path: flat, Count: 1},
+		{Name: filepath.Join("Young Maid Sisters", "Chapter 1"), Path: ch1, Count: 2},
+		{Name: filepath.Join("Young Maid Sisters", "Chapter 2"), Path: ch2, Count: 1},
+		{Name: filepath.Join("Young Maid Sisters", "Chapter 10"), Path: ch10, Count: 1},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ListFolders = %+v, want %+v", got, want)
+	}
+}
+
+func TestDeleteAndRenumberImages(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"001.jpg", "002.png", "003.jpg", "004.webp", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a := NewApp()
+	if err := a.DeleteImages(dir, []string{"../secret.jpg"}); err == nil {
+		t.Error("expected traversal error")
+	}
+	if err := a.DeleteImages(dir, []string{"notes.txt"}); err == nil {
+		t.Error("expected non-image rejection")
+	}
+	if err := a.DeleteImages(dir, []string{"001.jpg", "003.jpg"}); err != nil {
+		t.Fatalf("DeleteImages: %v", err)
+	}
+
+	got, err := a.RenumberImages(dir)
+	if err != nil {
+		t.Fatalf("RenumberImages: %v", err)
+	}
+	want := []string{"001.png", "002.webp"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("RenumberImages = %q, want %q", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "001.png"))
+	if err != nil || string(data) != "002.png" {
+		t.Errorf("001.png content = %q, %v; want 002.png", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+		t.Errorf("notes.txt should remain untouched: %v", err)
+	}
+}

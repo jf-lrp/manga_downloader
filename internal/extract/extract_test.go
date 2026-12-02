@@ -129,3 +129,12 @@ func TestOrderedUnique(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestTitle(t *testing.T) {
+	if got := Title(strings.NewReader(`<html><head><title>  Young Maid Sisters - Chapter 1  </title></head></html>`)); got != "Young Maid Sisters - Chapter 1" {
+		t.Errorf("Title = %q", got)
+	}
+	if got := Title(strings.NewReader(`<body>no title</body>`)); got != "" {
+		t.Errorf("empty Title = %q", got)
+	}
+}

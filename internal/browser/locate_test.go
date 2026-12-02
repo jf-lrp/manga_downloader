@@ -37,6 +37,26 @@ func TestCandidatesPreferEdge(t *testing.T) {
 	}
 }
 
+func TestCandidatesIncludeFallbacks(t *testing.T) {
+	paths := candidates()
+	if len(paths) == 0 || !strings.HasSuffix(paths[0], "msedge.exe") {
+		t.Fatalf("candidates start with %q, want msedge.exe", paths)
+	}
+
+	var hasBrave, hasVivaldi bool
+	for _, p := range paths {
+		if strings.HasSuffix(p, "brave.exe") {
+			hasBrave = true
+		}
+		if strings.HasSuffix(p, "vivaldi.exe") {
+			hasVivaldi = true
+		}
+	}
+	if !hasBrave || !hasVivaldi {
+		t.Fatalf("candidates missing fallbacks (brave=%v, vivaldi=%v): %v", hasBrave, hasVivaldi, paths)
+	}
+}
+
 func TestLocateFindsInstalledBrowser(t *testing.T) {
 	path, err := Locate()
 	if errors.Is(err, ErrNotFound) {

@@ -17,10 +17,13 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jf-lrp/manga_downloader/internal/archive"
 	"github.com/jf-lrp/manga_downloader/internal/convert"
+	"github.com/jf-lrp/manga_downloader/internal/dedup"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
 	"github.com/jf-lrp/manga_downloader/internal/naming"
+	"github.com/jf-lrp/manga_downloader/internal/sites"
 )
 
 const defaultWorkers = 4
@@ -40,6 +43,15 @@ type Options struct {
 	// Types lists the extensions to keep, such as "jpg" or "webp". Empty
 	// keeps every image type.
 	Types []string
+	// FolderMode chooses how output folders are organized: ""/"none" saves
+	// into OutputDir, "series" into OutputDir/<Series>, and "nested" into
+	// OutputDir/<Series>/<Chapter or Volume>.
+	FolderMode string
+	// TargetFormat forces all saved images in a folder to convert to this
+	// extension (e.g. "webp"). Empty unifies to the most common type.
+	TargetFormat string
+	// PackCBZ creates a .cbz archive next to each output folder after saving.
+	PackCBZ bool
 }
 
 // Discoverer returns the image URLs of one page, in page order.
@@ -72,6 +84,7 @@ type Event struct {
 	Done     int       `json:"done"`
 	Total    int       `json:"total"`
 	URL      string    `json:"url"`
+	Dir      string    `json:"dir,omitempty"`
 	File     string    `json:"file,omitempty"`
 	Previous string    `json:"previous,omitempty"`
 	Reason   string    `json:"reason,omitempty"`
@@ -85,10 +98,13 @@ type Problem struct {
 
 // Result summarizes a finished or cancelled run.
 type Result struct {
-	Found   int       `json:"found"`
-	Saved   []string  `json:"saved"`
-	Skipped []Problem `json:"skipped"`
-	Failed  []Problem `json:"failed"`
+	Found       int       `json:"found"`
+	Saved       []string  `json:"saved"`
+	Skipped     []Problem `json:"skipped"`
+	Failed      []Problem `json:"failed"`
+	FailedPages []string  `json:"failedPages,omitempty"`
+	OutputDirs  []string  `json:"outputDirs,omitempty"`
+	Archives    []string  `json:"archives,omitempty"`
 	// Unmeasured counts kept images whose pixel size could not be read (for
 	// example AVIF), so the minimum width and height did not apply to them.
 	Unmeasured int `json:"unmeasured"`
@@ -102,10 +118,15 @@ type Result struct {
 type Job struct {
 	Opts     Options
 	Discover Discoverer
-	Fetch    Fetcher
+	// Title returns the discovered page title for folder naming. Optional.
+	Title func(pageURL string) string
+	Fetch Fetcher
 	// Convert unifies a run's file types. Nil leaves files as downloaded.
 	Convert Converter
-	OnEvent func(Event)
+	// ExistingHashes and RecordHashes enable duplicate-free resume per folder.
+	ExistingHashes func(dir string) map[string]bool
+	RecordHashes   func(dir string, hashes []string) error
+	OnEvent        func(Event)
 }
 
 // NewStatic returns a Job that reads pages as plain HTML.
@@ -136,6 +157,17 @@ type outcome struct {
 	err   error
 }
 
+type dirRun struct {
+	dir            string
+	next           int
+	startWidth     int
+	saved          []string
+	savedIdx       []int
+	seen           map[string]bool
+	existingHashes map[string]bool
+	newHashes      []string
+}
+
 // Run processes pages in order and returns a summary. Each link is read and
 // its images saved before the next link is read, so only one link's images
 // are held at a time. On cancellation it returns what was saved so far along
@@ -146,33 +178,84 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 		opts.Workers = defaultWorkers
 	}
 	types := normalizeTypes(opts.Types)
+	targetFormat := ""
+	if tf := normalizeTypes([]string{opts.TargetFormat}); len(tf) > 0 {
+		targetFormat = tf[0]
+	}
 
 	var res Result
-	next, err := naming.NextIndexInDir(opts.OutputDir)
-	if err != nil {
-		return res, fmt.Errorf("read output folder: %w", err)
+	dirsByPath := make(map[string]*dirRun)
+	var dirOrder []*dirRun
+	defer func() {
+		if j.RecordHashes == nil {
+			return
+		}
+		for _, dr := range dirOrder {
+			if len(dr.newHashes) > 0 {
+				_ = j.RecordHashes(dr.dir, dr.newHashes)
+			}
+		}
+	}()
+	getDirRun := func(dir string) (*dirRun, error) {
+		if dr, ok := dirsByPath[dir]; ok {
+			return dr, nil
+		}
+		next, err := naming.NextIndexInDir(dir)
+		if err != nil {
+			return nil, fmt.Errorf("read output folder: %w", err)
+		}
+		var existing map[string]bool
+		if j.ExistingHashes != nil {
+			existing = j.ExistingHashes(dir)
+		}
+		dr := &dirRun{
+			dir:            dir,
+			next:           next,
+			startWidth:     naming.PadWidth(next),
+			seen:           make(map[string]bool),
+			existingHashes: existing,
+		}
+		dirsByPath[dir] = dr
+		dirOrder = append(dirOrder, dr)
+		return dr, nil
 	}
-	// The run's total is not known until every link is read, so numbers start
-	// at the narrowest width and widen at the end if the run needs it.
-	width := naming.PadWidth(next)
-	seen := make(map[string]bool)
+
+	if opts.FolderMode == "" || opts.FolderMode == "none" {
+		if _, err := getDirRun(opts.OutputDir); err != nil {
+			return res, err
+		}
+	}
+
 	for i, page := range pages {
 		if ctx.Err() != nil {
 			break
 		}
-		j.emit(Event{Kind: Discovering, Link: i + 1, Links: len(pages), Done: i, Total: len(pages), URL: page})
-		urls, err := j.Discover(ctx, page)
+		j.emit(Event{Kind: Discovering, Link: i + 1, Links: len(pages), Done: 0, Total: 0, URL: page})
+		dctx := sites.WithProgress(ctx, func(done, total int) {
+			j.emit(Event{Kind: Discovering, Link: i + 1, Links: len(pages), Done: done, Total: total, URL: page})
+		})
+		urls, err := j.Discover(dctx, page)
 		if errors.Is(err, context.Canceled) {
 			break
 		}
 		if err != nil {
 			res.Failed = append(res.Failed, Problem{page, "page: " + err.Error()})
+			res.FailedPages = append(res.FailedPages, page)
 			continue
+		}
+		title := ""
+		if j.Title != nil {
+			title = j.Title(page)
+		}
+		targetDir := naming.ChapterDir(opts.OutputDir, opts.FolderMode, title, page)
+		dr, err := getDirRun(targetDir)
+		if err != nil {
+			return res, err
 		}
 		var items []item
 		for _, u := range urls {
-			if !seen[u] {
-				seen[u] = true
+			if !dr.seen[u] {
+				dr.seen[u] = true
 				items = append(items, item{url: u, referer: page})
 			}
 		}
@@ -180,22 +263,39 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 		if len(items) == 0 {
 			continue
 		}
-		if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
+		if err := os.MkdirAll(dr.dir, 0o755); err != nil {
 			return res, fmt.Errorf("create output folder: %w", err)
 		}
-		next = j.save(ctx, i+1, len(pages), items, next, width, opts, types, &res)
+		j.save(ctx, i+1, len(pages), items, dr, opts, types, &res)
 	}
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	j.widen(opts.OutputDir, width, &res)
-	j.unify(ctx, opts.OutputDir, &res)
+	for _, dr := range dirOrder {
+		if len(dr.saved) == 0 {
+			continue
+		}
+		j.widenDir(dr, &res)
+		j.unifyDir(ctx, dr, targetFormat, &res)
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		res.OutputDirs = append(res.OutputDirs, dr.dir)
+		if opts.PackCBZ {
+			dest := filepath.Join(filepath.Dir(dr.dir), archive.DefaultCBZName(dr.dir))
+			if err := archive.PackCBZ(dr.dir, dest); err != nil {
+				res.Failed = append(res.Failed, Problem{dr.dir, "cbz: " + err.Error()})
+			} else {
+				res.Archives = append(res.Archives, dest)
+			}
+		}
+	}
 	return res, nil
 }
 
 // save downloads the items of link (1-based, of links) and writes the kept
-// ones numbered from next, in page order. It returns the next free number.
-func (j *Job) save(ctx context.Context, link, links int, items []item, next, width int, opts Options, types []string, res *Result) int {
+// ones numbered from dr.next, in page order.
+func (j *Job) save(ctx context.Context, link, links int, items []item, dr *dirRun, opts Options, types []string, res *Result) {
 	results := make(chan outcome)
 	window := make(chan struct{}, lookahead)
 	go j.download(ctx, items, opts.Workers, window, results)
@@ -217,24 +317,30 @@ func (j *Job) save(ctx context.Context, link, links int, items []item, next, wid
 			if errors.Is(o.err, context.Canceled) {
 				continue
 			}
-			ev := Event{Link: link, Links: links, Done: done, Total: len(items), URL: items[o.index].url}
-			ext, skip, unmeasured := check(o.img, ev.URL, opts, types)
-			switch {
-			case o.err != nil:
+			ev := Event{Link: link, Links: links, Done: done, Total: len(items), URL: items[o.index].url, Dir: dr.dir}
+			if o.err != nil {
 				ev.Kind, ev.Reason = Failed, o.err.Error()
-			case skip != "":
-				ev.Kind, ev.Reason = Skipped, skip
-			default:
-				name := naming.BuildName(next, width, ext)
-				if err := writeFile(opts.OutputDir, name, o.img.Data); err != nil {
-					ev.Kind, ev.Reason = Failed, "save: "+err.Error()
-					break
-				}
-				next++
-				ev.Kind, ev.File = Saved, name
-				res.Saved = append(res.Saved, name)
-				if unmeasured {
-					res.Unmeasured++
+			} else {
+				ext, skip, unmeasured := check(o.img, ev.URL, opts, types)
+				if skip != "" {
+					ev.Kind, ev.Reason = Skipped, skip
+				} else if sum := dedup.SHA256Hex(o.img.Data); dr.existingHashes[sum] {
+					ev.Kind, ev.Reason = Skipped, "already saved in folder"
+				} else {
+					name := naming.BuildName(dr.next, dr.startWidth, ext)
+					if err := writeFile(dr.dir, name, o.img.Data); err != nil {
+						ev.Kind, ev.Reason = Failed, "save: "+err.Error()
+					} else {
+						dr.next++
+						ev.Kind, ev.File = Saved, name
+						dr.saved = append(dr.saved, name)
+						dr.savedIdx = append(dr.savedIdx, len(res.Saved))
+						dr.newHashes = append(dr.newHashes, sum)
+						res.Saved = append(res.Saved, name)
+						if unmeasured {
+							res.Unmeasured++
+						}
+					}
 				}
 			}
 			switch ev.Kind {
@@ -246,43 +352,99 @@ func (j *Job) save(ctx context.Context, link, links int, items []item, next, wid
 			j.emit(ev)
 		}
 	}
-	return next
 }
 
-// widen renames the run's files to a wider number if the run went past what
-// its starting width holds, such as 999.jpg followed by 1000.jpg, so they
-// still sort in order.
-func (j *Job) widen(dir string, width int, res *Result) {
-	if len(res.Saved) == 0 {
+// widenDir renames plain numbered files to a wider number if the run went past
+// what its starting width holds, such as 999.jpg followed by 1000.jpg, so
+// they still sort in order.
+func (j *Job) widenDir(dr *dirRun, res *Result) {
+	if len(dr.saved) == 0 {
 		return
 	}
-	last, _ := naming.Index(res.Saved[len(res.Saved)-1])
+	last, _ := naming.Index(dr.saved[len(dr.saved)-1])
 	wide := naming.PadWidth(last)
-	if wide == width {
+	if wide == dr.startWidth {
 		return
 	}
-	for i, name := range res.Saved {
-		n, _ := naming.Index(name)
-		renamed := naming.BuildName(n, wide, fileExt(name))
-		if err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, renamed)); err != nil {
+	savedSet := make(map[string]bool, len(dr.saved))
+	for _, name := range dr.saved {
+		savedSet[name] = true
+	}
+	if entries, err := os.ReadDir(dr.dir); err == nil {
+		var existing []string
+		for _, e := range entries {
+			if e.IsDir() || savedSet[e.Name()] {
+				continue
+			}
+			if isNarrowPlainNumbered(e.Name(), wide) {
+				existing = append(existing, e.Name())
+			}
+		}
+		naming.SortByIndex(existing)
+		for _, name := range existing {
+			n, ok := naming.Index(name)
+			if !ok {
+				continue
+			}
+			renamed := naming.BuildName(n, wide, fileExt(name))
+			if _, err := os.Stat(filepath.Join(dr.dir, renamed)); err == nil {
+				continue
+			}
+			if err := os.Rename(filepath.Join(dr.dir, name), filepath.Join(dr.dir, renamed)); err != nil {
+				continue
+			}
+			j.emit(Event{Kind: Converted, Done: 0, Total: len(dr.saved), Dir: dr.dir, File: renamed, Previous: name})
+		}
+	}
+	for i, name := range dr.saved {
+		n, ok := naming.Index(name)
+		if !ok {
 			continue
 		}
-		res.Saved[i] = renamed
-		j.emit(Event{Kind: Converted, Done: i + 1, Total: len(res.Saved), File: renamed, Previous: name})
+		renamed := naming.BuildName(n, wide, fileExt(name))
+		if _, err := os.Stat(filepath.Join(dr.dir, renamed)); err == nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(dr.dir, name), filepath.Join(dr.dir, renamed)); err != nil {
+			continue
+		}
+		dr.saved[i] = renamed
+		res.Saved[dr.savedIdx[i]] = renamed
+		j.emit(Event{Kind: Converted, Done: i + 1, Total: len(dr.saved), Dir: dr.dir, File: renamed, Previous: name})
 	}
 }
 
-// unify converts saved files whose type differs from the run's most common
-// type, so one run ends up with a single file type. Conversion happens after
-// downloading so files can still be written in order as they arrive, and
-// runs on every CPU core.
-func (j *Job) unify(ctx context.Context, dir string, res *Result) {
-	if j.Convert == nil {
+func isNarrowPlainNumbered(name string, wide int) bool {
+	ext := filepath.Ext(name)
+	if ext == "" {
+		return false
+	}
+	stem := strings.TrimSuffix(name, ext)
+	if len(stem) == 0 || len(stem) >= wide {
+		return false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// unifyDir converts saved files in dr whose type differs from targetFormat (or
+// the folder's most common type when targetFormat is empty). Conversion
+// happens after downloading so files can still be written in order as they
+// arrive, and runs on every CPU core.
+func (j *Job) unifyDir(ctx context.Context, dr *dirRun, targetFormat string, res *Result) {
+	if j.Convert == nil || len(dr.saved) == 0 {
 		return
 	}
-	target := commonExt(res.Saved)
+	target := targetFormat
+	if target == "" {
+		target = commonExt(dr.saved)
+	}
 	var todo []int
-	for i, name := range res.Saved {
+	for i, name := range dr.saved {
 		if fileExt(name) != target {
 			todo = append(todo, i)
 		}
@@ -296,8 +458,8 @@ func (j *Job) unify(ctx context.Context, dir string, res *Result) {
 		renamed string
 		err     error
 	}
-	// Workers read their own copy of the names; res is only written below.
-	names := slices.Clone(res.Saved)
+	// Workers read their own copy of the names; dr and res are only written below.
+	names := slices.Clone(dr.saved)
 	jobs := make(chan int)
 	results := make(chan converted)
 	var wg sync.WaitGroup
@@ -308,7 +470,7 @@ func (j *Job) unify(ctx context.Context, dir string, res *Result) {
 			for i := range jobs {
 				name := names[i]
 				renamed := strings.TrimSuffix(name, fileExt(name)) + target
-				results <- converted{i, renamed, j.convertFile(ctx, dir, name, renamed, target)}
+				results <- converted{i, renamed, j.convertFile(ctx, dr.dir, name, renamed, target)}
 			}
 		}()
 	}
@@ -328,16 +490,19 @@ func (j *Job) unify(ctx context.Context, dir string, res *Result) {
 	for c := range results {
 		done++
 		if c.err != nil {
-			failed = append(failed, c)
+			if !errors.Is(c.err, context.Canceled) {
+				failed = append(failed, c)
+			}
 			continue
 		}
-		previous := res.Saved[c.index]
-		res.Saved[c.index] = c.renamed
-		j.emit(Event{Kind: Converted, Done: done, Total: len(todo), File: c.renamed, Previous: previous})
+		previous := dr.saved[c.index]
+		dr.saved[c.index] = c.renamed
+		res.Saved[dr.savedIdx[c.index]] = c.renamed
+		j.emit(Event{Kind: Converted, Done: done, Total: len(todo), Dir: dr.dir, File: c.renamed, Previous: previous})
 	}
 	slices.SortFunc(failed, func(a, b converted) int { return a.index - b.index })
 	for _, c := range failed {
-		res.NotConverted = append(res.NotConverted, Problem{res.Saved[c.index], c.err.Error()})
+		res.NotConverted = append(res.NotConverted, Problem{dr.saved[c.index], c.err.Error()})
 	}
 }
 

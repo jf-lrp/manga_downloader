@@ -16,6 +16,9 @@ func candidates() []string {
 	installs := []struct{ subdir, exe string }{
 		{`Microsoft\Edge\Application`, "msedge.exe"},
 		{`Google\Chrome\Application`, "chrome.exe"},
+		{`BraveSoftware\Brave-Browser\Application`, "brave.exe"},
+		{`Vivaldi\Application`, "vivaldi.exe"},
+		{`Chromium\Application`, "chrome.exe"},
 	}
 	for _, in := range installs {
 		for _, root := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("LocalAppData")} {

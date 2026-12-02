@@ -92,6 +92,15 @@ func Images(r io.Reader, pageURL string, opts Options) ([]string, error) {
 	return OrderedUnique(urls), nil
 }
 
+// Title returns the trimmed <title> text of an HTML document, or "".
+func Title(r io.Reader) string {
+	doc, err := goquery.NewDocumentFromReader(r)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.Find("title").First().Text())
+}
+
 // OrderedUnique drops empty strings and repeats, keeping each URL at the
 // position where it first appears.
 func OrderedUnique(urls []string) []string {

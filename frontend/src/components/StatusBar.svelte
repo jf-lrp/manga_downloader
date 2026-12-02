@@ -6,7 +6,14 @@
     last,
     done,
     error,
-  }: { running: boolean; last: JobEvent | null; done: JobDone | null; error: string } = $props()
+    onretry,
+  }: {
+    running: boolean
+    last: JobEvent | null
+    done: JobDone | null
+    error: string
+    onretry?: (pages: string[]) => void
+  } = $props()
 
   let open = $state(false)
 
@@ -17,7 +24,12 @@
     const page = last.links > 1 ? `Page ${last.link} of ${last.links} · ` : ''
     switch (last.kind) {
       case 'discovering':
-        return `Reading page ${last.done + 1} of ${last.total}…`
+        if (last.total > 0) {
+          return last.links > 1
+            ? `Reading page ${last.link} of ${last.links} · ${last.done}/${last.total}`
+            : `Reading · ${last.done}/${last.total}`
+        }
+        return last.links > 1 ? `Reading page ${last.link} of ${last.links}…` : 'Reading page…'
       case 'saved':
         return `${page}Saved ${n}: ${last.file}`
       case 'skipped':
@@ -29,9 +41,7 @@
     }
   })
 
-  const fraction = $derived(
-    last && last.kind !== 'discovering' && last.total ? last.done / last.total : null,
-  )
+  const fraction = $derived(last && last.total ? last.done / last.total : null)
 
   const result = $derived(done?.result)
   const groups = $derived<[string, Problem[]][]>(
@@ -76,12 +86,20 @@
         <span class="ok">{result.saved?.length ?? 0} saved</span>
         {#if result.skipped?.length}<span>{result.skipped.length} skipped</span>{/if}
         {#if result.failed?.length}<span class="bad">{result.failed.length} failed</span>{/if}
+        {#if result.archives?.length}<span class="ok">{result.archives.length} CBZ</span>{/if}
         {#if result.unmeasured}<span title="Their pixel size could not be read, so the size filter did not apply">{result.unmeasured} unmeasured</span>{/if}
       </span>
       {#if done?.error}<span class="error">{done.error}</span>{/if}
-      {#if groups.length}
-        <button class="ghost details-toggle" onclick={() => (open = !open)}>{open ? 'Hide details' : 'Details'}</button>
-      {/if}
+      <div class="bar-actions">
+        {#if result.failedPages?.length && onretry}
+          <button class="ghost details-toggle" onclick={() => onretry(result.failedPages!)}>
+            Retry failed ({result.failedPages.length})
+          </button>
+        {/if}
+        {#if groups.length}
+          <button class="ghost details-toggle" onclick={() => (open = !open)}>{open ? 'Hide details' : 'Details'}</button>
+        {/if}
+      </div>
     {:else}
       <span class="status muted">Ready</span>
     {/if}
@@ -148,8 +166,14 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .details-toggle {
+  .bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     margin-left: auto;
+  }
+
+  .details-toggle {
     height: 30px;
   }
 

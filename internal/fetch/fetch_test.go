@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -173,5 +174,74 @@ func TestAddCookiesKeepsHostOnlyCookies(t *testing.T) {
 	}
 	if got := names("https://cdn.img.example.test/a.png"); !slices.Equal(got, []string{"shared"}) {
 		t.Errorf("a subdomain gets %v, want only the shared cookie", got)
+	}
+}
+
+func TestRetriesTransientStatusAndRespectsRetryAfter(t *testing.T) {
+	defer func(old time.Duration) { retryBaseDelay = old }(retryBaseDelay)
+	retryBaseDelay = 10 * time.Millisecond
+
+	var hits503, hits429, hits404 atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/flaky":
+			if hits503.Add(1) < 3 {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("ok-503"))
+		case "/ratelimit":
+			if hits429.Add(1) == 1 {
+				w.Header().Set("Retry-After", "0")
+				http.Error(w, "slow down", http.StatusTooManyRequests)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("ok-429"))
+		case "/missing":
+			hits404.Add(1)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(5 * time.Second)
+	img, err := c.Image(context.Background(), srv.URL+"/flaky", "")
+	if err != nil || string(img.Data) != "ok-503" || hits503.Load() != 3 {
+		t.Fatalf("503 retry: data=%q err=%v hits=%d", img.Data, err, hits503.Load())
+	}
+
+	img, err = c.Image(context.Background(), srv.URL+"/ratelimit", "")
+	if err != nil || string(img.Data) != "ok-429" || hits429.Load() != 2 {
+		t.Fatalf("429 retry: data=%q err=%v hits=%d", img.Data, err, hits429.Load())
+	}
+
+	if _, err := c.Image(context.Background(), srv.URL+"/missing", ""); err == nil || hits404.Load() != 1 {
+		t.Fatalf("404 should not retry: err=%v hits=%d", err, hits404.Load())
+	}
+}
+
+func TestRetryAbortsOnCancel(t *testing.T) {
+	defer func(old time.Duration) { retryBaseDelay = old }(retryBaseDelay)
+	retryBaseDelay = 2 * time.Second
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err := New(5*time.Second).Image(ctx, srv.URL+"/busy", "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("retry cancel took %v", elapsed)
 	}
 }

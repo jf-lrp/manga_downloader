@@ -13,13 +13,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jf-lrp/manga_downloader/internal/convert"
+	"github.com/jf-lrp/manga_downloader/internal/dedup"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
+	"github.com/jf-lrp/manga_downloader/internal/sites"
 )
 
 func pngOf(w, h int) []byte {
@@ -184,6 +187,9 @@ func TestRunRecordsFailedPage(t *testing.T) {
 	if len(res.Failed) != 1 || res.Failed[0].Reason != "page: HTTP 404 Not Found" {
 		t.Errorf("Failed = %+v", res.Failed)
 	}
+	if want := []string{srv.URL + "/gone.html"}; !reflect.DeepEqual(res.FailedPages, want) {
+		t.Errorf("FailedPages = %q, want %q", res.FailedPages, want)
+	}
 }
 
 func TestRunCancel(t *testing.T) {
@@ -245,16 +251,19 @@ func TestRunReportsUnconvertible(t *testing.T) {
 func TestRunWidensNumbersPast999(t *testing.T) {
 	srv := newSite(t)
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "998.png"), nil, 0o644); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"998.png", "005_note.png", "cover.png"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	res, _ := run(t, srv, Options{OutputDir: dir}, "/ch2.html")
 	want := []string{"0999.png", "1000.png", "1001.png"}
 	if !reflect.DeepEqual(res.Saved, want) {
 		t.Errorf("Saved = %q, want %q", res.Saved, want)
 	}
-	if got := listDir(t, dir); !reflect.DeepEqual(got, append([]string{"0999.png"}, "1000.png", "1001.png", "998.png")) {
-		t.Errorf("folder = %q", got)
+	wantDir := []string{"005_note.png", "0998.png", "0999.png", "1000.png", "1001.png", "cover.png"}
+	if got := listDir(t, dir); !reflect.DeepEqual(got, wantDir) {
+		t.Errorf("folder = %q, want %q", got, wantDir)
 	}
 }
 
@@ -331,5 +340,162 @@ func TestRunConvertsManyInParallel(t *testing.T) {
 	}
 	if got := listDir(t, dir); len(got) != n || got[n-1] != fmt.Sprintf("%03d.png", n) {
 		t.Errorf("folder = %q", got)
+	}
+}
+
+func TestRunCancelDuringUnify(t *testing.T) {
+	srv := newSite(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	j := NewStatic(Options{OutputDir: t.TempDir()}, fetch.New(5*time.Second), extract.Options{})
+	j.Convert = func(ctx context.Context, data []byte, ext string) ([]byte, error) {
+		cancel()
+		return nil, ctx.Err()
+	}
+	res, err := j.Run(ctx, []string{srv.URL + "/mixed.html"})
+	if err != context.Canceled {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(res.NotConverted) != 0 {
+		t.Errorf("NotConverted = %+v, want empty on cancel", res.NotConverted)
+	}
+}
+
+func TestRunNestedFoldersTargetFormatPackCBZAndProgress(t *testing.T) {
+	srv := newSite(t)
+	root := t.TempDir()
+	var progress [][2]int
+	j := &Job{
+		Opts: Options{
+			OutputDir:    root,
+			FolderMode:   "nested",
+			TargetFormat: "jpg",
+			PackCBZ:      true,
+		},
+		Discover: func(ctx context.Context, pageURL string) ([]string, error) {
+			sites.ReportProgress(ctx, 1, 2)
+			sites.ReportProgress(ctx, 2, 2)
+			if strings.HasSuffix(pageURL, "ch1") {
+				return []string{srv.URL + "/img/p3.png"}, nil
+			}
+			return []string{srv.URL + "/img/p3.png", srv.URL + "/img/photo.jpg"}, nil
+		},
+		Title: func(pageURL string) string {
+			if strings.HasSuffix(pageURL, "ch1") {
+				return "Young Maid Sisters - Chapter 1 | MangaFire"
+			}
+			return "Young Maid Sisters - Volume 1 | MangaFire"
+		},
+		Fetch: fetch.New(5 * time.Second).Image,
+		Convert: func(_ context.Context, data []byte, ext string) ([]byte, error) {
+			return convert.To(data, ext)
+		},
+		OnEvent: func(ev Event) {
+			if ev.Kind == Discovering && ev.Total > 0 {
+				progress = append(progress, [2]int{ev.Done, ev.Total})
+			}
+		},
+	}
+
+	res, err := j.Run(context.Background(), []string{"https://mangafire.to/ch1", "https://mangafire.to/vol1"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(progress) != 4 || progress[0] != [2]int{1, 2} || progress[3] != [2]int{2, 2} {
+		t.Errorf("progress = %v", progress)
+	}
+
+	chDir := filepath.Join(root, "Young Maid Sisters", "Chapter 1")
+	volDir := filepath.Join(root, "Young Maid Sisters", "Volume 1")
+	if got := listDir(t, chDir); !reflect.DeepEqual(got, []string{"001.jpg"}) {
+		t.Errorf("ch1 dir = %q, want [001.jpg]", got)
+	}
+	if got := listDir(t, volDir); !reflect.DeepEqual(got, []string{"001.jpg", "002.jpg"}) {
+		t.Errorf("vol1 dir = %q, want [001.jpg 002.jpg]", got)
+	}
+	if wantDirs := []string{chDir, volDir}; !reflect.DeepEqual(res.OutputDirs, wantDirs) {
+		t.Errorf("OutputDirs = %q, want %q", res.OutputDirs, wantDirs)
+	}
+	wantArchives := []string{
+		filepath.Join(root, "Young Maid Sisters", "Young Maid Sisters - Chapter 1.cbz"),
+		filepath.Join(root, "Young Maid Sisters", "Young Maid Sisters - Volume 1.cbz"),
+	}
+	if !reflect.DeepEqual(res.Archives, wantArchives) {
+		t.Errorf("Archives = %q, want %q", res.Archives, wantArchives)
+	}
+	for _, a := range res.Archives {
+		if _, err := os.Stat(a); err != nil {
+			t.Errorf("missing archive %s: %v", a, err)
+		}
+	}
+}
+
+func TestRunDedupResumeWithConversionAndCancel(t *testing.T) {
+	dir := t.TempDir()
+	img1 := pngOf(40, 60)
+	img2 := pngOf(42, 62)
+	img3 := pngOf(44, 64)
+
+	runWithDedup := func(ctx context.Context, urls []string, fetchFn Fetcher) (Result, error) {
+		j := &Job{
+			Opts:           Options{OutputDir: dir, TargetFormat: "jpg", Workers: 1},
+			Discover:       func(context.Context, string) ([]string, error) { return urls, nil },
+			Fetch:          fetchFn,
+			Convert:        func(_ context.Context, data []byte, ext string) ([]byte, error) { return convert.To(data, ext) },
+			ExistingHashes: dedup.ExistingHashes,
+			RecordHashes:   dedup.RecordHashes,
+		}
+		return j.Run(ctx, []string{"https://site.test/ch1"})
+	}
+
+	// First run cancels after saving img1.
+	ctx, cancel := context.WithCancel(context.Background())
+	res1, err1 := runWithDedup(ctx, []string{"u1", "u2"}, func(_ context.Context, u, _ string) (fetch.Image, error) {
+		if u == "u2" {
+			cancel()
+			return fetch.Image{}, context.Canceled
+		}
+		return fetch.Image{Data: img1, ContentType: "image/png"}, nil
+	})
+	if err1 != context.Canceled || len(res1.Saved) != 1 {
+		t.Fatalf("cancelled run: saved=%v err=%v", res1.Saved, err1)
+	}
+
+	// Second run completes with img1 (already saved), img2, and img3, converting to jpg.
+	res2, err2 := runWithDedup(context.Background(), []string{"u1", "u2", "u3"}, func(_ context.Context, u, _ string) (fetch.Image, error) {
+		switch u {
+		case "u1":
+			return fetch.Image{Data: img1, ContentType: "image/png"}, nil
+		case "u2":
+			return fetch.Image{Data: img2, ContentType: "image/png"}, nil
+		default:
+			return fetch.Image{Data: img3, ContentType: "image/png"}, nil
+		}
+	})
+	if err2 != nil {
+		t.Fatalf("second run: %v", err2)
+	}
+	if len(res2.Skipped) != 1 || res2.Skipped[0].Reason != "already saved in folder" {
+		t.Errorf("Skipped = %+v, want u1 skipped as already saved", res2.Skipped)
+	}
+	if !reflect.DeepEqual(res2.Saved, []string{"002.jpg", "003.jpg"}) {
+		t.Errorf("Saved = %q, want [002.jpg 003.jpg]", res2.Saved)
+	}
+
+	// Third run skips all 3 even though files on disk were converted to jpg.
+	res3, err3 := runWithDedup(context.Background(), []string{"u1", "u2", "u3"}, func(_ context.Context, u, _ string) (fetch.Image, error) {
+		switch u {
+		case "u1":
+			return fetch.Image{Data: img1, ContentType: "image/png"}, nil
+		case "u2":
+			return fetch.Image{Data: img2, ContentType: "image/png"}, nil
+		default:
+			return fetch.Image{Data: img3, ContentType: "image/png"}, nil
+		}
+	})
+	if err3 != nil {
+		t.Fatalf("third run: %v", err3)
+	}
+	if len(res3.Saved) != 0 || len(res3.Skipped) != 3 {
+		t.Errorf("third run saved=%q skipped=%d, want 0 saved and 3 skipped", res3.Saved, len(res3.Skipped))
 	}
 }

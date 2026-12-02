@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const minWidth = 3
@@ -139,4 +141,259 @@ func NextIndexInDir(dir string) (int, error) {
 		}
 	}
 	return NextIndex(names), nil
+}
+
+const maxDirNameRunes = 100
+
+var (
+	reservedDeviceNames = map[string]struct{}{
+		"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+		"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {},
+		"COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {},
+		"LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
+	}
+	trailingSiteSuffixRe = regexp.MustCompile(`(?i)\s*[-–—|:]\s*(?:MangaFire(?:\.to)?|Comix(?:\.to)?|MangaDex|Mangakakalot|Read\s+(?:Manga\s+)?Online\b.*)$`)
+	unitSepRe            = regexp.MustCompile(`(?i)^(.+?)\s*[-–—|:]\s*((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?(?:\s*[-–—:].*)?)$`)
+	unitSpaceRe          = regexp.MustCompile(`(?i)^(.+?)\s+((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?)$`)
+	unitOnlyRe           = regexp.MustCompile(`(?i)^((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?)(?:\s*[-–—:].*)?$`)
+	unitPartsRe          = regexp.MustCompile(`(?i)^(Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*(\d+(?:\.\d+)?)`)
+	idPrefixRe           = regexp.MustCompile(`^[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*-(.+)$`)
+	idSuffixDotRe        = regexp.MustCompile(`^(.+)\.[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*$`)
+	urlUnitKindRe        = regexp.MustCompile(`(?i)^(chapter|ch|volume|vol|episode|ep)[-._ ]?(\d+(?:\.\d+)?)(?:-.*)?$`)
+	urlNumberOnlyRe      = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
+	urlContainerSegs     = map[string]struct{}{
+		"title": {}, "manga": {}, "series": {}, "comic": {}, "comics": {}, "read": {},
+	}
+)
+
+// SafeDirName sanitizes raw into a valid Windows directory name by replacing
+// illegal characters and control chars with spaces, collapsing whitespace,
+// trimming trailing dots/spaces, escaping reserved device names, and capping
+// the length at 100 runes.
+func SafeDirName(raw string) string {
+	mapped := strings.Map(func(r rune) rune {
+		if r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return ' '
+		}
+		return r
+	}, raw)
+
+	s := strings.Join(strings.Fields(mapped), " ")
+	s = strings.TrimRight(s, ". ")
+	if s == "" {
+		return ""
+	}
+
+	if _, reserved := reservedDeviceNames[strings.ToUpper(s)]; reserved {
+		s = "_" + s
+	}
+
+	if runes := []rune(s); len(runes) > maxDirNameRunes {
+		s = strings.TrimRight(string(runes[:maxDirNameRunes]), ". ")
+	}
+	return s
+}
+
+// ParseChapterTitle extracts sanitized series and unit (e.g. "Chapter 1",
+// "Volume 2") folder names from a page title, falling back to pageURL path
+// segments when the title lacks a series or unit name.
+func ParseChapterTitle(title, pageURL string) (series, unit string) {
+	cleaned := strings.TrimSpace(title)
+	for cleaned != "" {
+		next := strings.TrimSpace(trailingSiteSuffixRe.ReplaceAllString(cleaned, ""))
+		if next == cleaned {
+			break
+		}
+		cleaned = next
+	}
+
+	switch {
+	case unitSepRe.MatchString(cleaned):
+		m := unitSepRe.FindStringSubmatch(cleaned)
+		series = strings.TrimSpace(m[1])
+		unit = normalizeUnit(m[2])
+	case unitSpaceRe.MatchString(cleaned):
+		m := unitSpaceRe.FindStringSubmatch(cleaned)
+		series = strings.TrimSpace(m[1])
+		unit = normalizeUnit(m[2])
+	case unitOnlyRe.MatchString(cleaned):
+		unit = normalizeUnit(cleaned)
+	default:
+		series = cleaned
+	}
+
+	if series == "" || isGenericSiteName(series) || unit == "" {
+		urlSeries, urlUnit := parsePageURL(pageURL)
+		if series == "" || isGenericSiteName(series) {
+			if urlSeries != "" {
+				series = urlSeries
+			} else if isGenericSiteName(series) {
+				series = ""
+			}
+		}
+		if unit == "" && urlUnit != "" {
+			unit = urlUnit
+		}
+	}
+
+	return SafeDirName(series), SafeDirName(unit)
+}
+
+// ChapterDir resolves the target directory for a chapter according to mode:
+// "" or "none" returns baseDir; "series" nests under series; "nested" nests
+// under series/unit (or whichever is non-empty).
+func ChapterDir(baseDir, mode, title, pageURL string) string {
+	switch mode {
+	case "", "none":
+		return baseDir
+	case "series":
+		series, _ := ParseChapterTitle(title, pageURL)
+		if series != "" {
+			return filepath.Join(baseDir, series)
+		}
+		return baseDir
+	case "nested":
+		series, unit := ParseChapterTitle(title, pageURL)
+		switch {
+		case series != "" && unit != "":
+			return filepath.Join(baseDir, series, unit)
+		case series != "":
+			return filepath.Join(baseDir, series)
+		case unit != "":
+			return filepath.Join(baseDir, unit)
+		default:
+			return baseDir
+		}
+	default:
+		return baseDir
+	}
+}
+
+func isGenericSiteName(s string) bool {
+	return strings.EqualFold(s, "MangaFire") || strings.EqualFold(s, "Comix")
+}
+
+func normalizeUnit(raw string) string {
+	m := unitPartsRe.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return ""
+	}
+	kind := strings.ToLower(strings.TrimSuffix(m[1], "."))
+	switch kind {
+	case "ch", "chapter":
+		kind = "Chapter"
+	case "vol", "volume":
+		kind = "Volume"
+	case "ep", "episode":
+		kind = "Episode"
+	default:
+		return ""
+	}
+	return kind + " " + m[2]
+}
+
+func parsePageURL(rawURL string) (series, unit string) {
+	if rawURL == "" {
+		return "", ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", ""
+	}
+	rawSegs := strings.Split(strings.Trim(u.Path, "/"), "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, s := range rawSegs {
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	if len(segs) == 0 {
+		return "", ""
+	}
+
+	// Extract series slug: prefer segment immediately following a container segment.
+	seriesIdx := -1
+	for i, seg := range segs {
+		if _, ok := urlContainerSegs[strings.ToLower(seg)]; ok && i+1 < len(segs) {
+			seriesIdx = i + 1
+			break
+		}
+	}
+	if seriesIdx == -1 {
+		for i, seg := range segs {
+			low := strings.ToLower(seg)
+			if _, isContainer := urlContainerSegs[low]; isContainer {
+				continue
+			}
+			if len(low) == 2 && !strings.ContainsAny(low, "0123456789") {
+				continue
+			}
+			if extractUnitFromSegment(seg) != "" || isUnitLabel(low) {
+				continue
+			}
+			seriesIdx = i
+			break
+		}
+	}
+	if seriesIdx != -1 {
+		series = slugToTitle(segs[seriesIdx])
+	}
+
+	// Extract unit from URL segments (right-to-left).
+	for i := len(segs) - 1; i >= 0; i-- {
+		if u := extractUnitFromSegment(segs[i]); u != "" {
+			unit = u
+			break
+		}
+		if i > 0 && isUnitLabel(segs[i-1]) && urlNumberOnlyRe.MatchString(segs[i]) {
+			unit = normalizeUnit(segs[i-1] + " " + segs[i])
+			break
+		}
+	}
+	return series, unit
+}
+
+func extractUnitFromSegment(seg string) string {
+	cleaned := stripIDPrefix(seg)
+	m := urlUnitKindRe.FindStringSubmatch(cleaned)
+	if m == nil {
+		return ""
+	}
+	return normalizeUnit(m[1] + " " + m[2])
+}
+
+func isUnitLabel(seg string) bool {
+	switch strings.ToLower(seg) {
+	case "chapter", "ch", "volume", "vol", "episode", "ep":
+		return true
+	default:
+		return false
+	}
+}
+
+func stripIDPrefix(seg string) string {
+	if m := idPrefixRe.FindStringSubmatch(seg); m != nil {
+		return m[1]
+	}
+	return seg
+}
+
+func slugToTitle(seg string) string {
+	if decoded, err := url.PathUnescape(seg); err == nil {
+		seg = decoded
+	}
+	if m := idSuffixDotRe.FindStringSubmatch(seg); m != nil {
+		seg = m[1]
+	}
+	seg = stripIDPrefix(seg)
+	seg = strings.ReplaceAll(seg, "-", " ")
+	seg = strings.ReplaceAll(seg, "_", " ")
+	words := strings.Fields(seg)
+	for i, w := range words {
+		runes := []rune(w)
+		runes[0] = unicode.ToUpper(runes[0])
+		words[i] = string(runes)
+	}
+	return strings.Join(words, " ")
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -33,16 +34,33 @@ type Source struct {
 	mu       sync.Mutex
 	browser  *browser.Browser
 	captured map[string]browser.Captured
+	titles   map[string]string
 }
 
 func New(client *fetch.Client, opts Options) *Source {
-	return &Source{client: client, opts: opts, captured: make(map[string]browser.Captured)}
+	return &Source{
+		client:   client,
+		opts:     opts,
+		captured: make(map[string]browser.Captured),
+		titles:   make(map[string]string),
+	}
 }
 
-// Close stops the browser if one was started.
+// Title returns the <title> captured when pageURL was discovered, or "".
+func (s *Source) Title(pageURL string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.titles[pageURL]
+}
+
+// Close releases any remaining captured images and stops the browser if one was started.
 func (s *Source) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, img := range s.captured {
+		img.Release()
+	}
+	clear(s.captured)
 	if s.browser != nil {
 		s.browser.Close()
 		s.browser = nil
@@ -74,6 +92,26 @@ func (s *Source) Discover(ctx context.Context, pageURL string) ([]string, error)
 	return urls, nil
 }
 
+// ListSeries opens a supported series page in the browser and returns its
+// available chapters and volumes.
+func (s *Source) ListSeries(ctx context.Context, pageURL string) (sites.SeriesInfo, error) {
+	adapter := sites.For(pageURL)
+	lister, ok := adapter.(sites.SeriesLister)
+	if !ok || !lister.IsSeriesURL(pageURL) {
+		return sites.SeriesInfo{}, fmt.Errorf("%s does not support series chapter listing for this URL", adapter.Name())
+	}
+	b, err := s.startBrowser(ctx)
+	if err != nil {
+		return sites.SeriesInfo{}, err
+	}
+	page, err := b.Open(ctx, pageURL)
+	if err != nil {
+		return sites.SeriesInfo{}, err
+	}
+	defer page.Close()
+	return lister.ListSeries(ctx, page)
+}
+
 // Convert re-encodes data as ext with Go when it can, and otherwise in the
 // browser, which also reads AVIF and writes WebP.
 func (s *Source) Convert(ctx context.Context, data []byte, ext string) ([]byte, error) {
@@ -97,7 +135,11 @@ func (s *Source) Fetch(ctx context.Context, imageURL, referer string) (fetch.Ima
 	delete(s.captured, imageURL)
 	s.mu.Unlock()
 	if ok {
-		return fetch.Image{Data: img.Data, ContentType: img.ContentType, FinalURL: imageURL}, nil
+		data, err := img.Bytes()
+		img.Release()
+		if err == nil {
+			return fetch.Image{Data: data, ContentType: img.ContentType, FinalURL: imageURL}, nil
+		}
 	}
 	return s.client.Image(ctx, imageURL, referer)
 }
@@ -112,6 +154,11 @@ func (s *Source) discoverStatic(ctx context.Context, pageURL string, adapter sit
 	body, finalURL, err := s.client.Page(ctx, pageURL)
 	if err != nil {
 		return nil, err
+	}
+	if title := extract.Title(bytes.NewReader(body)); title != "" {
+		s.mu.Lock()
+		s.titles[pageURL] = title
+		s.mu.Unlock()
 	}
 	return extract.Images(bytes.NewReader(body), finalURL, s.extractOptions(adapter))
 }
@@ -129,7 +176,15 @@ func (s *Source) discoverInBrowser(ctx context.Context, pageURL string, adapter 
 
 	collected, err := adapter.LoadAll(ctx, page)
 	if err != nil {
+		slog.Warn("browser discovery failed", "site", adapter.Name(), "url", pageURL, "err", err)
 		return nil, fmt.Errorf("%s: %w", adapter.Name(), err)
+	}
+	if title, err := browser.Eval[string](page, "document.title"); err == nil {
+		if title = strings.TrimSpace(title); title != "" {
+			s.mu.Lock()
+			s.titles[pageURL] = title
+			s.mu.Unlock()
+		}
 	}
 	urls := extract.OrderedUnique(collected)
 	if collected == nil {
@@ -196,6 +251,7 @@ func (s *Source) startBrowser(ctx context.Context) (*browser.Browser, error) {
 		return nil, fmt.Errorf("could not start the browser: %w", err)
 	}
 	s.browser = b
+	slog.Info("browser started", "visible", s.opts.Browser.Visible, "customPath", s.opts.Browser.ExecPath != "")
 	return b, nil
 }
 
@@ -209,6 +265,7 @@ func (s *Source) launch(ctx context.Context) (*browser.Browser, error) {
 	if err == nil || errors.Is(err, browser.ErrNotFound) {
 		return b, err
 	}
+	slog.Warn("browser profile busy, retrying", "execPath", opts.ExecPath, "err", err)
 	select {
 	case <-time.After(startRetryDelay):
 	case <-ctx.Done():
@@ -217,9 +274,12 @@ func (s *Source) launch(ctx context.Context) (*browser.Browser, error) {
 	if b, err = browser.Start(ctx, opts); err == nil || opts.ProfileDir == "" {
 		return b, err
 	}
+	slog.Warn("falling back to temporary browser profile", "execPath", opts.ExecPath, "err", err)
 	opts.ProfileDir = ""
-	if b, tempErr := browser.Start(ctx, opts); tempErr == nil {
+	b, tempErr := browser.Start(ctx, opts)
+	if tempErr == nil {
 		return b, nil
 	}
+	slog.Warn("temporary browser profile also failed", "execPath", opts.ExecPath, "err", tempErr)
 	return nil, err
 }

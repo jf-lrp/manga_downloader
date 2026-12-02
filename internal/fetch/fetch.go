@@ -4,11 +4,14 @@ package fetch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +27,14 @@ const (
 	// idlePerHost keeps a connection open for each parallel download to the
 	// same host; Go's default of 2 made the others reconnect every time.
 	idlePerHost = 8
+
+	maxRetries    = 2
+	maxRetryAfter = 10 * time.Second
 )
+
+// retryBaseDelay is the initial backoff before retrying a transient HTTP
+// error. A variable so tests can lower it.
+var retryBaseDelay = 500 * time.Millisecond
 
 // StatusError reports a response with a non-2xx status code.
 type StatusError struct {
@@ -112,24 +122,93 @@ func (c *Client) Image(ctx context.Context, imageURL, referer string) (Image, er
 }
 
 func (c *Client) get(ctx context.Context, rawURL, referer, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", UserAgent)
-	req.Header.Set("Accept", accept)
-	if referer != "" {
-		req.Header.Set("Referer", referer)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", UserAgent)
+		req.Header.Set("Accept", accept)
+		if referer != "" {
+			req.Header.Set("Referer", referer)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			if attempt < maxRetries && shouldRetryErr(ctx, err) {
+				if waitErr := sleepContext(ctx, retryDelay(attempt, "")); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
+			return nil, err
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+			return resp, nil
+		}
+		retryAfter := resp.Header.Get("Retry-After")
 		resp.Body.Close()
+		if attempt < maxRetries && shouldRetryStatus(resp.StatusCode) {
+			if waitErr := sleepContext(ctx, retryDelay(attempt, retryAfter)); waitErr != nil {
+				return nil, waitErr
+			}
+			continue
+		}
 		return nil, &StatusError{Code: resp.StatusCode}
 	}
-	return resp, nil
+}
+
+func shouldRetryStatus(code int) bool {
+	switch code {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+func shouldRetryErr(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && (opErr.Op == "read" || opErr.Op == "write")
+}
+
+func retryDelay(attempt int, retryAfter string) time.Duration {
+	if s := strings.TrimSpace(retryAfter); s != "" {
+		if secs, err := strconv.Atoi(s); err == nil && secs >= 0 {
+			return min(time.Duration(secs)*time.Second, maxRetryAfter)
+		}
+		if t, err := http.ParseTime(s); err == nil {
+			d := max(0, time.Until(t))
+			return min(d, maxRetryAfter)
+		}
+	}
+	return retryBaseDelay << attempt
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {

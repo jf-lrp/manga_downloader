@@ -3,9 +3,11 @@
 package sites
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jf-lrp/manga_downloader/internal/browser"
@@ -30,9 +32,104 @@ type Adapter interface {
 	LoadAll(ctx context.Context, p *browser.Page) ([]string, error)
 }
 
+// SeriesItem is one chapter or volume entry listed on a series page.
+type SeriesItem struct {
+	Kind   string `json:"kind"`            // "chapter" or "volume"
+	Number string `json:"number"`          // e.g. "79", "60.5", "6"
+	Label  string `json:"label"`           // e.g. "Ch. 79", "Volume 6"
+	Title  string `json:"title,omitempty"` // optional chapter subtitle
+	Group  string `json:"group,omitempty"` // optional scanlator group
+	URL    string `json:"url"`
+}
+
+// SeriesInfo holds the chapters and/or volumes discovered on a series page.
+type SeriesInfo struct {
+	Site     string       `json:"site"`
+	Title    string       `json:"title"`
+	URL      string       `json:"url"`
+	Chapters []SeriesItem `json:"chapters"`
+	Volumes  []SeriesItem `json:"volumes"`
+}
+
+// SeriesLister is implemented by adapters that can list chapters/volumes
+// from a manga's series/title page.
+type SeriesLister interface {
+	IsSeriesURL(pageURL string) bool
+	ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, error)
+}
+
+// IsSeriesURL reports whether rawURL points to a supported manga series page.
+func IsSeriesURL(rawURL string) bool {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return false
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	if sl, ok := For(s).(SeriesLister); ok {
+		return sl.IsSeriesURL(s)
+	}
+	return false
+}
+
+// SortSeriesItems sorts items in ascending numerical order by Number, falling
+// back to string comparison when non-numeric.
+func SortSeriesItems(items []SeriesItem) {
+	slices.SortStableFunc(items, func(a, b SeriesItem) int {
+		na, errA := strconv.ParseFloat(a.Number, 64)
+		nb, errB := strconv.ParseFloat(b.Number, 64)
+		switch {
+		case errA == nil && errB == nil && na != nb:
+			return cmp.Compare(na, nb)
+		case (errA == nil) != (errB == nil):
+			if errA == nil {
+				return -1
+			}
+			return 1
+		default:
+			return cmp.Compare(a.Label, b.Label)
+		}
+	})
+}
+
+// ProgressFunc receives granular discovery progress updates during LoadAll:
+// done out of total units (pages, slots, or scroll pixels).
+type ProgressFunc func(done, total int)
+
+type progressKey struct{}
+
+// WithProgress attaches fn to ctx so site adapters can report granular
+// discovery progress. If fn is nil, ctx is returned unchanged.
+func WithProgress(ctx context.Context, fn ProgressFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, progressKey{}, fn)
+}
+
+// ReportProgress invokes the ProgressFunc stored in ctx, if any.
+func ReportProgress(ctx context.Context, done, total int) {
+	if ctx == nil {
+		return
+	}
+	if fn, ok := ctx.Value(progressKey{}).(ProgressFunc); ok && fn != nil {
+		fn(done, total)
+	}
+}
+
 // registered lists the site adapters, checked in order. Generic handles
 // everything else.
 var registered []Adapter
+
+// RegisteredNames returns the names of all registered site adapters.
+func RegisteredNames() []string {
+	names := make([]string, len(registered))
+	for i, a := range registered {
+		names[i] = a.Name()
+	}
+	return names
+}
 
 // For returns the adapter for pageURL.
 func For(pageURL string) Adapter {

@@ -10,14 +10,62 @@ export function DefaultFolder() {
   return window['go']['main']['App']['DefaultFolder']();
 }
 
+export function DeleteImages(arg1, arg2) {
+  return window['go']['main']['App']['DeleteImages'](arg1, arg2);
+}
+
+export function ExportCBZ(arg1) {
+  return window['go']['main']['App']['ExportCBZ'](arg1);
+}
+
+export function FetchSeries(arg1, arg2) {
+  return window['go']['main']['App']['FetchSeries'](arg1, arg2);
+}
+
+export function GetSettings() {
+  return window['go']['main']['App']['GetSettings']();
+}
+
+export function IsSeriesURL(arg1) {
+  return window['go']['main']['App']['IsSeriesURL'](arg1);
+}
+
+export function ListFolders(arg1) {
+  return window['go']['main']['App']['ListFolders'](arg1);
+}
+
 export function ListImages(arg1) {
   return window['go']['main']['App']['ListImages'](arg1);
+}
+
+export function OpenFolder(arg1) {
+  return window['go']['main']['App']['OpenFolder'](arg1);
+}
+
+export function OpenLogsFolder() {
+  return window['go']['main']['App']['OpenLogsFolder']();
+}
+
+export function PickBrowser() {
+  return window['go']['main']['App']['PickBrowser']();
 }
 
 export function PickFolder(arg1) {
   return window['go']['main']['App']['PickFolder'](arg1);
 }
 
+export function RenumberImages(arg1) {
+  return window['go']['main']['App']['RenumberImages'](arg1);
+}
+
+export function SaveSettings(arg1) {
+  return window['go']['main']['App']['SaveSettings'](arg1);
+}
+
 export function StartJob(arg1, arg2) {
   return window['go']['main']['App']['StartJob'](arg1, arg2);
+}
+
+export function SupportedSites() {
+  return window['go']['main']['App']['SupportedSites']();
 }

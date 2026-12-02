@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -26,19 +28,35 @@ const (
 	Width   = 320
 	quality = 80
 	// maxAge is how long an unused thumbnail stays in the cache.
-	maxAge = 30 * 24 * time.Hour
+	maxAge        = 30 * 24 * time.Hour
+	maxCacheBytes = 250 << 20
 )
+
+type thumbCall struct {
+	done chan struct{}
+	path string
+	err  error
+}
 
 // Cache creates thumbnails in dir and reuses them while the source file is
 // unchanged. It is safe for concurrent use.
 type Cache struct {
 	dir string
 	// busy limits how many thumbnails are decoded at once.
-	busy chan struct{}
+	busy     chan struct{}
+	maxBytes int64
+
+	mu       sync.Mutex
+	inflight map[string]*thumbCall
 }
 
 func New(dir string) *Cache {
-	return &Cache{dir: dir, busy: make(chan struct{}, runtime.NumCPU())}
+	return &Cache{
+		dir:      dir,
+		busy:     make(chan struct{}, runtime.NumCPU()),
+		maxBytes: maxCacheBytes,
+		inflight: make(map[string]*thumbCall),
+	}
 }
 
 // Path returns the path of the thumbnail for the image at src, creating it
@@ -49,7 +67,8 @@ func (c *Cache) Path(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	thumb := filepath.Join(c.dir, key(src, info)+".jpg")
+	k := key(src, info)
+	thumb := filepath.Join(c.dir, k+".jpg")
 	if _, err := os.Stat(thumb); err == nil {
 		// Mark it used so Prune keeps it.
 		now := time.Now()
@@ -57,6 +76,36 @@ func (c *Cache) Path(src string) (string, error) {
 		return thumb, nil
 	}
 
+	c.mu.Lock()
+	if call, ok := c.inflight[k]; ok {
+		c.mu.Unlock()
+		<-call.done
+		return call.path, call.err
+	}
+	call := &thumbCall{done: make(chan struct{})}
+	if c.inflight == nil {
+		c.inflight = make(map[string]*thumbCall)
+	}
+	c.inflight[k] = call
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		delete(c.inflight, k)
+		c.mu.Unlock()
+		close(call.done)
+	}()
+
+	call.path, call.err = c.build(src, thumb)
+	return call.path, call.err
+}
+
+func (c *Cache) build(src, thumb string) (string, error) {
+	if _, err := os.Stat(thumb); err == nil {
+		now := time.Now()
+		os.Chtimes(thumb, now, now)
+		return thumb, nil
+	}
 	c.busy <- struct{}{}
 	defer func() { <-c.busy }()
 	data, err := os.ReadFile(src)
@@ -113,16 +162,49 @@ func Make(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// Prune deletes thumbnails not used for 30 days.
+// Prune deletes thumbnails not used for 30 days, then evicts the oldest
+// remaining thumbnails if the cache exceeds maxBytes.
 func (c *Cache) Prune() {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return
 	}
+	type keptFile struct {
+		path    string
+		modTime time.Time
+		size    int64
+	}
+	var kept []keptFile
+	var total int64
 	cutoff := time.Now().Add(-maxAge)
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil && !e.IsDir() && info.ModTime().Before(cutoff) {
-			os.Remove(filepath.Join(c.dir, e.Name()))
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(c.dir, e.Name())
+		if info.ModTime().Before(cutoff) {
+			os.Remove(p)
+			continue
+		}
+		kept = append(kept, keptFile{path: p, modTime: info.ModTime(), size: info.Size()})
+		total += info.Size()
+	}
+	if c.maxBytes <= 0 || total <= c.maxBytes {
+		return
+	}
+	slices.SortFunc(kept, func(a, b keptFile) int {
+		return a.modTime.Compare(b.modTime)
+	})
+	for _, f := range kept {
+		if total <= c.maxBytes {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			total -= f.size
 		}
 	}
 }

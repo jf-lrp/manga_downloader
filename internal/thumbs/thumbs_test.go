@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -104,5 +105,64 @@ func TestPrune(t *testing.T) {
 	}
 	if _, err := os.Stat(recent); err != nil {
 		t.Error("recent thumbnail removed")
+	}
+}
+
+func TestPathDeduplicatesConcurrent(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "001.png")
+	writePNG(t, src, 800, 1200)
+	c := New(t.TempDir())
+
+	const callers = 8
+	paths := make([]string, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			paths[i], errs[i] = c.Path(src)
+		}()
+	}
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("caller %d err: %v", i, errs[i])
+		}
+		if paths[i] != paths[0] {
+			t.Errorf("caller %d path = %q, want %q", i, paths[i], paths[0])
+		}
+	}
+	entries, err := os.ReadDir(c.dir)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("cache entries = %d, err = %v; want 1", len(entries), err)
+	}
+}
+
+func TestPruneEnforcesMaxBytes(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	oldest := filepath.Join(dir, "oldest.jpg")
+	middle := filepath.Join(dir, "middle.jpg")
+	newest := filepath.Join(dir, "newest.jpg")
+	for i, p := range []string{oldest, middle, newest} {
+		if err := os.WriteFile(p, bytes.Repeat([]byte("a"), 10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stamp := now.Add(time.Duration(i-3) * time.Hour)
+		os.Chtimes(p, stamp, stamp)
+	}
+	c := New(dir)
+	c.maxBytes = 15
+	c.Prune()
+
+	for _, gone := range []string{oldest, middle} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s should have been evicted", filepath.Base(gone))
+		}
+	}
+	if _, err := os.Stat(newest); err != nil {
+		t.Errorf("newest thumbnail removed: %v", err)
 	}
 }

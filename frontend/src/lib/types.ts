@@ -3,6 +3,16 @@
 
 export type EventKind = 'discovering' | 'saved' | 'skipped' | 'failed' | 'converted'
 
+export type FolderMode = 'nested' | 'series' | 'none'
+
+export interface RowStatus {
+  state: 'pending' | 'reading' | 'downloading' | 'done' | 'failed'
+  done: number
+  total: number
+  saved: number
+  error?: string
+}
+
 export interface JobEvent {
   kind: EventKind
   link: number
@@ -10,6 +20,7 @@ export interface JobEvent {
   done: number
   total: number
   url: string
+  dir?: string
   file?: string
   previous?: string
   reason?: string
@@ -25,6 +36,9 @@ export interface JobResult {
   saved: string[] | null
   skipped: Problem[] | null
   failed: Problem[] | null
+  failedPages?: string[] | null
+  outputDirs?: string[] | null
+  archives?: string[] | null
   unmeasured: number
   notConverted: Problem[] | null
 }

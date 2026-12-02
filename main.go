@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -9,12 +10,21 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
+
+	"github.com/jf-lrp/manga_downloader/internal/applog"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	if logsDir := cacheDir("logs"); logsDir != "" {
+		if closer, err := applog.Init(logsDir); err == nil {
+			defer closer.Close()
+		}
+	}
+	slog.Info("app starting")
+
 	app := NewApp()
 
 	err := wails.Run(&options.App{
@@ -37,13 +47,15 @@ func main() {
 			// open; keep it in step with build/windows/installer/project.nsi.
 			WindowClassName: "MangaDownloaderWindow",
 		},
-		OnStartup: app.startup,
+		OnStartup:  app.startup,
+		OnShutdown: app.shutdown,
 		Bind: []interface{}{
 			app,
 		},
 	})
 
 	if err != nil {
+		slog.Error("wails run failed", "err", err)
 		println("Error:", err.Error())
 	}
 }

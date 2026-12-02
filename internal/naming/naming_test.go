@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestExtFromContentType(t *testing.T) {
@@ -115,5 +117,237 @@ func TestSortByIndex(t *testing.T) {
 	want := []string{"001_a.png", "002_b.png", "999_c.png", "1000_d.png", "abc.png", "cover.jpg"}
 	if !slices.Equal(names, want) {
 		t.Errorf("got %q, want %q", names, want)
+	}
+}
+
+func TestSafeDirName(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "windows illegal chars and control chars",
+			in:   "My<Series>: \"Vol/1\"\\Test|a?*\x00\x1f\t\nEnd",
+			want: "My Series Vol 1 Test a End",
+		},
+		{
+			name: "whitespace collapse and trailing dots",
+			in:   "   Young   Maid   Sisters ... .  ",
+			want: "Young Maid Sisters",
+		},
+		{
+			name: "only dots and spaces",
+			in:   "  ... . ",
+			want: "",
+		},
+		{
+			name: "leading dot preserved",
+			in:   ".hidden.",
+			want: ".hidden",
+		},
+		{
+			name: "reserved CON",
+			in:   "CON",
+			want: "_CON",
+		},
+		{
+			name: "reserved lowercase com1 with trailing dot",
+			in:   "com1.",
+			want: "_com1",
+		},
+		{
+			name: "reserved lpt9",
+			in:   "LPT9",
+			want: "_LPT9",
+		},
+		{
+			name: "reserved NUL",
+			in:   "nul",
+			want: "_nul",
+		},
+		{
+			name: "non-reserved prefix",
+			in:   "CONAN",
+			want: "CONAN",
+		},
+		{
+			name: "truncation re-trims trailing spaces and dots",
+			in:   strings.Repeat("a", 98) + " .bcde",
+			want: strings.Repeat("a", 98),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SafeDirName(tt.in); got != tt.want {
+				t.Errorf("SafeDirName(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+
+	// Verify 100-rune cap with multi-byte runes.
+	longUnicode := strings.Repeat("あ", 120)
+	got := SafeDirName(longUnicode)
+	if n := utf8.RuneCountInString(got); n != 100 {
+		t.Errorf("SafeDirName(120 runes) has %d runes, want 100", n)
+	}
+}
+
+func TestParseChapterTitle(t *testing.T) {
+	tests := []struct {
+		name       string
+		title      string
+		pageURL    string
+		wantSeries string
+		wantUnit   string
+	}{
+		{
+			name:       "mangafire chapter with separator",
+			title:      "Young Maid Sisters - Chapter 1 - MangaFire",
+			pageURL:    "https://mangafire.to/title/yw8w0-young-maid-sisters/chapter/z55z5mx",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Chapter 1",
+		},
+		{
+			name:       "mangafire volume pipe suffix",
+			title:      "Young Maid Sisters - Vol. 2 | MangaFire",
+			pageURL:    "https://mangafire.to/title/yw8w0-young-maid-sisters/volume/abc",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Volume 2",
+		},
+		{
+			name:       "comix chapter with subtitle and site suffix",
+			title:      "Bouryoku Banzai - Ch. 12.5: The Beginning - Comix",
+			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-12.5",
+			wantSeries: "Bouryoku Banzai",
+			wantUnit:   "Chapter 12.5",
+		},
+		{
+			name:       "read manga online free chained suffix",
+			title:      "Young Maid Sisters - Ep. 3 - MangaFire - Read Manga Online Free",
+			pageURL:    "",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Episode 3",
+		},
+		{
+			name:       "read online suffix",
+			title:      "Bouryoku Banzai - Chapter 7 | Read Online Free",
+			pageURL:    "",
+			wantSeries: "Bouryoku Banzai",
+			wantUnit:   "Chapter 7",
+		},
+		{
+			name:       "space form fallback",
+			title:      "Young Maid Sisters Chapter 4",
+			pageURL:    "",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Chapter 4",
+		},
+		{
+			name:       "space form vol",
+			title:      "Young Maid Sisters Vol. 1 - Comix",
+			pageURL:    "",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Volume 1",
+		},
+		{
+			name:       "series with colon and subtitle",
+			title:      "Re:Zero - Starting Life in Another World - Chapter 12 - The End",
+			pageURL:    "",
+			wantSeries: "Re Zero - Starting Life in Another World",
+			wantUnit:   "Chapter 12",
+		},
+		{
+			name:       "generic mangafire title falls back to URL",
+			title:      "MangaFire - Read Manga Online Free",
+			pageURL:    "https://mangafire.to/title/yw8w0-young-maid-sisters/chapter/z55z5mx",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "",
+		},
+		{
+			name:       "empty title falls back to comix URL with unit",
+			title:      "",
+			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-1",
+			wantSeries: "Bouryoku Banzai",
+			wantUnit:   "Chapter 1",
+		},
+		{
+			name:       "generic comix title falls back to URL",
+			title:      "Comix",
+			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-1",
+			wantSeries: "Bouryoku Banzai",
+			wantUnit:   "Chapter 1",
+		},
+		{
+			name:       "standalone unit in title with URL series",
+			title:      "Chapter 5 - MangaFire",
+			pageURL:    "https://mangafire.to/title/yw8w0-young-maid-sisters/chapter/z55z5mx",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Chapter 5",
+		},
+		{
+			name:       "URL slug without numeric prefix preserves first word",
+			title:      "",
+			pageURL:    "https://example.com/manga/one-piece/chapter-1000",
+			wantSeries: "One Piece",
+			wantUnit:   "Chapter 1000",
+		},
+		{
+			name:       "mangafire read URL with dot id",
+			title:      "",
+			pageURL:    "https://mangafire.to/read/young-maid-sisters.yw8w0/en/chapter-1",
+			wantSeries: "Young Maid Sisters",
+			wantUnit:   "Chapter 1",
+		},
+		{
+			name:       "title only without unit or URL unit",
+			title:      "Steins;Gate: Zero? - MangaFire",
+			pageURL:    "https://mangafire.to/title/abc1-steins-gate-zero",
+			wantSeries: "Steins;Gate Zero",
+			wantUnit:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotSeries, gotUnit := ParseChapterTitle(tt.title, tt.pageURL)
+			if gotSeries != tt.wantSeries || gotUnit != tt.wantUnit {
+				t.Errorf("ParseChapterTitle(%q, %q) = (%q, %q), want (%q, %q)",
+					tt.title, tt.pageURL, gotSeries, gotUnit, tt.wantSeries, tt.wantUnit)
+			}
+		})
+	}
+}
+
+func TestChapterDir(t *testing.T) {
+	base := filepath.Join("downloads", "manga")
+	title := "Young Maid Sisters - Chapter 1 - MangaFire"
+	pageURL := "https://mangafire.to/title/yw8w0-young-maid-sisters/chapter/z55z5mx"
+
+	tests := []struct {
+		name    string
+		mode    string
+		title   string
+		pageURL string
+		want    string
+	}{
+		{"empty mode", "", title, pageURL, base},
+		{"none mode", "none", title, pageURL, base},
+		{"series mode", "series", title, pageURL, filepath.Join(base, "Young Maid Sisters")},
+		{"series mode empty", "series", "", "", base},
+		{"nested mode both", "nested", title, pageURL, filepath.Join(base, "Young Maid Sisters", "Chapter 1")},
+		{"nested mode series only", "nested", "Young Maid Sisters", "", filepath.Join(base, "Young Maid Sisters")},
+		{"nested mode unit only", "nested", "Chapter 1", "", filepath.Join(base, "Chapter 1")},
+		{"nested mode empty", "nested", "", "", base},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ChapterDir(base, tt.mode, tt.title, tt.pageURL); got != tt.want {
+				t.Errorf("ChapterDir(%q, %q, %q, %q) = %q, want %q",
+					base, tt.mode, tt.title, tt.pageURL, got, tt.want)
+			}
+		})
 	}
 }
