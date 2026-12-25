@@ -220,3 +220,32 @@ func TestServeHTTPRejectsNonRegularFile(t *testing.T) {
 		}
 	}
 }
+
+func TestListFoldersOrdersVersions(t *testing.T) {
+	root := t.TempDir()
+	want := []string{
+		"Chapter 1202", "Chapter 1202 [EN Official]", "Chapter 1202 [JA]",
+		"Chapter 1202.5", "Chapter 1202.5 [JA]", "Chapter 1203 [JA]", "Chapter 12020",
+	}
+	for i, name := range want {
+		dir := filepath.Join(root, "One Piece", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "001.jpg"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		want[i] = filepath.Join("One Piece", name)
+	}
+	folders, err := NewApp().ListFolders(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range folders {
+		got = append(got, f.Name)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ListFolders = %q, want %q", got, want)
+	}
+}

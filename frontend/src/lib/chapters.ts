@@ -19,6 +19,16 @@ function baseName(p: string): string {
   return sep >= 0 ? clean.slice(sep + 1) : clean
 }
 
+// Splits "Chapter 1202 [JA]" into the chapter and its version tag. Other names,
+// such as "Extras [2020]", are taken whole.
+function splitVersion(name: string): { unit: string; tag: string } {
+  const m = /^((?:chapter|volume|episode) \d+(?:\.\d+)?) \[(.+)\]$/i.exec(name)
+  return { unit: (m?.[1] ?? name).toLowerCase(), tag: (m?.[2] ?? '').toLowerCase() }
+}
+
+// Finds the chapters before and after the open one in its series. Versions of
+// one chapter count as one step: the same version is preferred, then an
+// untagged one, then the first.
 export function sameSeriesNeighbors(
   activeFolder: string,
   rootFolder: string,
@@ -43,9 +53,21 @@ export function sameSeriesNeighbors(
   if (idx < 0) {
     return { current: { name: baseName(activeFolder), path: activeFolder }, prev: null, next: null }
   }
-  return {
-    current: siblings[idx],
-    prev: idx > 0 ? siblings[idx - 1] : null,
-    next: idx + 1 < siblings.length ? siblings[idx + 1] : null,
+  const chapters = new Map<string, { tag: string; ref: ChapterRef }[]>()
+  for (const ref of siblings) {
+    const { unit, tag } = splitVersion(ref.name)
+    const versions = chapters.get(unit)
+    if (versions) versions.push({ tag, ref })
+    else chapters.set(unit, [{ tag, ref }])
   }
+  const active = splitVersion(siblings[idx].name)
+  const order = [...chapters.values()]
+  const pos = [...chapters.keys()].indexOf(active.unit)
+  const pick = (versions: { tag: string; ref: ChapterRef }[] | undefined): ChapterRef | null => {
+    if (!versions) return null
+    const best =
+      versions.find((v) => v.tag === active.tag) ?? versions.find((v) => !v.tag) ?? versions[0]
+    return best.ref
+  }
+  return { current: siblings[idx], prev: pick(order[pos - 1]), next: pick(order[pos + 1]) }
 }

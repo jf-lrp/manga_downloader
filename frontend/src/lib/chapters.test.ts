@@ -38,4 +38,47 @@ describe('sameSeriesNeighbors', () => {
       next: null,
     })
   })
+
+  describe('with several versions of a chapter', () => {
+    const nav = (names: string[], active: string) => {
+      const folders = names.map((n) => ({ name: `One Piece\\${n}`, path: `${root}\\One Piece\\${n}` }))
+      const { prev, next } = sameSeriesNeighbors(`${root}\\One Piece\\${active}`, root, folders)
+      return [prev?.name ?? null, next?.name ?? null]
+    }
+    const names = [
+      'Chapter 1201 [JA]',
+      'Chapter 1202',
+      'Chapter 1202 [EN Official]',
+      'Chapter 1202 [JA]',
+      'Chapter 1203',
+      'Chapter 1203 [JA]',
+      'Chapter 1204 [EN Official]',
+      'Chapter 1204 [TCB Scans]',
+    ]
+
+    it('never goes to another version of the same chapter', () => {
+      expect(nav(names, 'Chapter 1202')).toEqual(['Chapter 1201 [JA]', 'Chapter 1203'])
+      expect(nav(['Chapter 1202', 'Chapter 1202 [JA]'], 'Chapter 1202')).toEqual([null, null])
+    })
+
+    it('stays on the same version when the chapter has it', () => {
+      expect(nav(names, 'Chapter 1202 [JA]')).toEqual(['Chapter 1201 [JA]', 'Chapter 1203 [JA]'])
+      expect(nav(names, 'Chapter 1203 [JA]')[0]).toBe('Chapter 1202 [JA]')
+    })
+
+    it('falls back to the untagged version, then to the first', () => {
+      expect(nav(names, 'Chapter 1202 [EN Official]')[1]).toBe('Chapter 1203')
+      expect(nav(names, 'Chapter 1203 [JA]')[1]).toBe('Chapter 1204 [EN Official]')
+      expect(nav(['Chapter 1202', 'Chapter 1202 [JA]', 'Chapter 1203 [JA]'], 'Chapter 1202')[1]).toBe(
+        'Chapter 1203 [JA]',
+      )
+    })
+
+    it('keeps chapters, volumes and other folders apart', () => {
+      const mixed = ['Chapter 1', 'Chapter 1 [JA]', 'Chapter 1.5', 'Extras [2020]', 'Extras [2021]', 'Volume 1 [JA]']
+      expect(nav(mixed, 'Chapter 1 [JA]')).toEqual([null, 'Chapter 1.5'])
+      expect(nav(mixed, 'Extras [2020]')).toEqual(['Chapter 1.5', 'Extras [2021]'])
+      expect(nav(mixed, 'Volume 1 [JA]')).toEqual(['Extras [2021]', null])
+    })
+  })
 })
