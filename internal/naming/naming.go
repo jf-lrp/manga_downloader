@@ -143,7 +143,13 @@ func NextIndexInDir(dir string) (int, error) {
 	return NextIndex(names), nil
 }
 
-const maxDirNameRunes = 100
+const (
+	maxDirNameRunes = 100
+	// Version tags and link ids are capped well below that, so the folder
+	// name keeps its closing bracket.
+	maxTagRunes    = 40
+	maxLinkIDRunes = 24
+)
 
 var (
 	reservedDeviceNames = map[string]struct{}{
@@ -161,6 +167,7 @@ var (
 	idPrefixRe           = regexp.MustCompile(`^[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*-(.+)$`)
 	idSuffixDotRe        = regexp.MustCompile(`^(.+)\.[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*$`)
 	urlUnitKindRe        = regexp.MustCompile(`(?i)^(chapter|ch|volume|vol|episode|ep)[-._ ]?(\d+(?:\.\d+)?)(?:-.*)?$`)
+	linkIDRe             = regexp.MustCompile(`^(\d+)-`)
 	urlNumberOnlyRe      = regexp.MustCompile(`^\d+(?:\.\d+)?$`)
 	urlContainerSegs     = map[string]struct{}{
 		"title": {}, "manga": {}, "series": {}, "comic": {}, "comics": {}, "read": {},
@@ -279,6 +286,74 @@ func ChapterDir(baseDir, mode, title, pageURL string) string {
 	default:
 		return baseDir
 	}
+}
+
+// NestedDir splits the folder ChapterDir picks for "nested" into its parent
+// and the chapter or volume name, which is "" if the page names none.
+func NestedDir(baseDir, title, pageURL string) (parent, unit string) {
+	series, unit := ParseChapterTitle(title, pageURL)
+	return filepath.Join(baseDir, series), unit
+}
+
+// VersionName returns the folder name for one version of unit, such as
+// "Chapter 1202 [JA]", or "Chapter 1202 [JA 4nror0j]" with a link id. It is
+// just unit when tag and id are empty or hold nothing usable.
+func VersionName(unit, tag, id string) string {
+	label := strings.TrimSpace(cleanLabel(tag, maxTagRunes) + " " + id)
+	if label == "" {
+		return unit
+	}
+	return unit + " [" + label + "]"
+}
+
+// IsVersionOf reports whether name is unit's folder or a tagged version of it.
+func IsVersionOf(name, unit string) bool {
+	if len(name) < len(unit) || !strings.EqualFold(name[:len(unit)], unit) {
+		return false
+	}
+	rest := name[len(unit):]
+	return rest == "" || strings.HasPrefix(rest, " [") && strings.HasSuffix(rest, "]")
+}
+
+// LinkID returns a short id for a page link: its last path segment, or only
+// the leading number of one like "11963002-chapter-1201".
+func LinkID(pageURL string) string {
+	key := LinkKey(pageURL)
+	id := key[strings.LastIndex(key, "/")+1:]
+	if m := linkIDRe.FindStringSubmatch(id); m != nil {
+		id = m[1]
+	}
+	return cleanLabel(id, maxLinkIDRunes)
+}
+
+// LinkKey identifies a page by its path alone, so a link still matches after
+// its site moves to another address or it is pasted with a query.
+func LinkKey(pageURL string) string {
+	u, err := url.Parse(pageURL)
+	if err != nil {
+		return pageURL
+	}
+	return strings.Trim(u.Path, "/")
+}
+
+// cleanLabel makes text from a site safe to put in a folder name's brackets.
+func cleanLabel(raw string, maxRunes int) string {
+	s := SafeDirName(strings.Map(func(r rune) rune {
+		switch {
+		case r == '[':
+			return '('
+		case r == ']':
+			return ')'
+		case unicode.IsPrint(r), unicode.IsSpace(r):
+			return r
+		}
+		// Invisible characters, such as those that reverse the text direction.
+		return -1
+	}, raw))
+	if runes := []rune(s); len(runes) > maxRunes {
+		s = strings.TrimRight(string(runes[:maxRunes]), ". ")
+	}
+	return s
 }
 
 func isGenericSiteName(s string) bool {

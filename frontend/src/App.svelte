@@ -16,6 +16,7 @@
   import type { FolderMode, JobDone, JobEvent, RowStatus } from './lib/types'
 
   const URLS_KEY = 'urlQueue'
+  const TAGS_KEY = 'urlTags'
   const FOLDER_KEY = 'outputFolder'
   const FOLDER_MODE_KEY = 'folderMode'
   const CONVERT_WEBP_KEY = 'convertWebP'
@@ -24,6 +25,8 @@
   const THEME_KEY = 'theme'
 
   let urls = $state<string[]>([])
+  // Version tags of queued links, by linkKey.
+  let tags = $state<Record<string, string>>({})
   let folder = $state('')
   let activeFolder = $state('')
   let subfolders = $state<main.FolderEntry[]>([])
@@ -47,6 +50,14 @@
 
   onMount(() => {
     loadFolder()
+    try {
+      const savedTags = JSON.parse(localStorage.getItem(TAGS_KEY) ?? 'null') ?? {}
+      tags = Object.fromEntries(
+        Object.entries(savedTags).filter((e): e is [string, string] => typeof e[1] === 'string'),
+      )
+    } catch {
+      // Without tags, versions are still kept apart by their link.
+    }
     try {
       const savedUrls = JSON.parse(localStorage.getItem(URLS_KEY) ?? 'null')
       if (Array.isArray(savedUrls)) {
@@ -119,6 +130,26 @@
     return s.includes('://') ? s : 'https://' + s
   }
 
+  // The backend may re-encode a link, and a retry queues the link as the
+  // backend sent it back, so tags are not kept by the link as typed.
+  function linkKey(raw: string): string {
+    const s = normalizeURLKey(raw)
+    try {
+      return new URL(s).href
+    } catch {
+      return s
+    }
+  }
+
+  function queuedVersions(): Record<string, string> {
+    const versions: Record<string, string> = {}
+    for (const u of urls) {
+      const tag = tags[linkKey(u)]
+      if (tag) versions[u] = tag
+    }
+    return versions
+  }
+
   function finalizeRowStatuses(d: JobDone) {
     const failedSet = new Set(d.result?.failedPages ?? [])
     if (!d.cancelled && !d.error) {
@@ -172,6 +203,20 @@
       localStorage.setItem(URLS_KEY, sig)
     } catch {
       // Remembering the queue is a convenience only.
+    }
+  })
+
+  // Forget the tags of links that left the queue, but not of failed ones that
+  // can still be retried.
+  $effect(() => {
+    const keep = new Set([...urls, ...(done?.result?.failedPages ?? [])].map(linkKey))
+    const all = Object.entries(tags)
+    const kept = all.filter(([key]) => keep.has(key))
+    if (kept.length !== all.length) tags = Object.fromEntries(kept)
+    try {
+      localStorage.setItem(TAGS_KEY, JSON.stringify(Object.fromEntries(kept)))
+    } catch {
+      // Remembering the tags is a convenience only.
     }
   })
 
@@ -261,6 +306,7 @@
           folderMode,
           convertWebP,
           packCBZ: false,
+          versions: queuedVersions(),
         }),
       )
     } catch (e) {
@@ -287,7 +333,7 @@
     rowStatuses = {}
   }
 
-  function addSeriesItems(picked: string[]) {
+  function addSeriesItems(picked: string[], pickedTags: Record<string, string> = {}) {
     const sourceURL = seriesModalURL
     seriesModalURL = null
     if (!picked.length) return
@@ -299,6 +345,13 @@
       return true
     })
     urls = [...filtered, ...added]
+    // Links that were already queued take their new tag too.
+    const nextTags = { ...tags }
+    for (const u of picked) {
+      if (pickedTags[u]) nextTags[linkKey(u)] = pickedTags[u]
+      else delete nextTags[linkKey(u)]
+    }
+    tags = nextTags
   }
 
   const chapterNav = $derived(sameSeriesNeighbors(activeFolder || folder, folder, subfolders))
@@ -380,10 +433,10 @@
     <div class="field-group">
       <span class="label">Folders</span>
       <div class="seg" role="group" aria-label="Folder organization">
-        <button class:on={folderMode === 'nested'} disabled={running} onclick={() => (folderMode = 'nested')} title="Save into \Series\Chapter X\ or \Series\Volume X\">
+        <button class:on={folderMode === 'nested'} disabled={running} onclick={() => (folderMode = 'nested')} title="Save into \Series\Chapter X\ or \Series\Volume X\. Other versions of a chapter get their own folder, such as \Series\Chapter X [JA]\">
           \Series\Part\
         </button>
-        <button class:on={folderMode === 'series'} disabled={running} onclick={() => (folderMode = 'series')} title="Save all pages into \Series\">
+        <button class:on={folderMode === 'series'} disabled={running} onclick={() => (folderMode = 'series')} title="Save all pages into \Series\, whatever their language or version">
           \Series\
         </button>
         <button class:on={folderMode === 'none'} disabled={running} onclick={() => (folderMode = 'none')} title="Save directly into the chosen folder">

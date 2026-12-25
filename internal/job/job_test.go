@@ -3,6 +3,7 @@ package job
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -24,6 +25,7 @@ import (
 	"github.com/jf-lrp/manga_downloader/internal/dedup"
 	"github.com/jf-lrp/manga_downloader/internal/extract"
 	"github.com/jf-lrp/manga_downloader/internal/fetch"
+	"github.com/jf-lrp/manga_downloader/internal/naming"
 	"github.com/jf-lrp/manga_downloader/internal/sites"
 )
 
@@ -563,5 +565,261 @@ func TestRunDedupResumeWithConversionAndCancel(t *testing.T) {
 	}
 	if len(res3.Saved) != 0 || len(res3.Skipped) != 3 {
 		t.Errorf("third run saved=%q skipped=%d, want 0 saved and 3 skipped", res3.Saved, len(res3.Skipped))
+	}
+}
+
+// chapterSite is a site whose pages all show the same chapter title. Each page
+// has two images of its own; the pages listed in broken fail to download.
+type chapterSite struct {
+	root   string
+	title  string
+	broken map[string]bool
+}
+
+func (s *chapterSite) run(t *testing.T, opts Options, pages ...string) Result {
+	t.Helper()
+	opts.OutputDir = s.root
+	opts.Workers = 1
+	j := &Job{
+		Opts: opts,
+		Discover: func(_ context.Context, pageURL string) ([]string, error) {
+			key := naming.LinkKey(pageURL)
+			return []string{key + "#1", key + "#2"}, nil
+		},
+		Title: func(string) string { return s.title },
+		Fetch: func(_ context.Context, u, referer string) (fetch.Image, error) {
+			if s.broken[referer] {
+				return fetch.Image{}, errors.New("HTTP 404")
+			}
+			// The text after the image makes each one's hash different.
+			return fetch.Image{Data: append(pngOf(4, 4), u...), ContentType: "image/png"}, nil
+		},
+		ExistingHashes: dedup.ExistingHashes,
+		RecordHashes:   dedup.RecordHashes,
+		FolderSource:   dedup.FolderSource,
+		RecordSource:   dedup.RecordSource,
+	}
+	res, err := j.Run(context.Background(), pages)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return res
+}
+
+// tree lists the folders below root with their number of images, as in
+// "One Piece/Chapter 1202: 2".
+func (s *chapterSite) tree(t *testing.T) []string {
+	t.Helper()
+	got := []string{}
+	err := filepath.WalkDir(s.root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || path == s.root {
+			return err
+		}
+		images, _ := filepath.Glob(filepath.Join(strings.ReplaceAll(path, "[", "[[]"), "*.png"))
+		rel, _ := filepath.Rel(s.root, path)
+		got = append(got, fmt.Sprintf("%s: %d", filepath.ToSlash(rel), len(images)))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func (s *chapterSite) wantTree(t *testing.T, want ...string) {
+	t.Helper()
+	if got := s.tree(t); !slices.Equal(got, want) {
+		t.Errorf("folders = %q, want %q", got, want)
+	}
+}
+
+const (
+	linkEN = "https://mangafire.to/title/x-one-piece/chapter/en1"
+	linkJA = "https://mangafire.to/title/x-one-piece/chapter/ja1"
+)
+
+func TestNestedVersionsGetTheirOwnFolders(t *testing.T) {
+	s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+	opts := Options{FolderMode: "nested", Versions: map[string]string{linkJA: "JA"}}
+	want := []string{"One Piece: 0", "One Piece/Chapter 1202: 2", "One Piece/Chapter 1202 [JA]: 2"}
+	s.run(t, opts, linkEN, linkJA)
+	s.wantTree(t, want...)
+
+	// Running again finds every page saved.
+	if res := s.run(t, opts, linkJA, linkEN); len(res.Saved) != 0 || len(res.Skipped) != 4 {
+		t.Errorf("second run saved %q, skipped %d; want all 4 skipped", res.Saved, len(res.Skipped))
+	}
+	s.wantTree(t, want...)
+}
+
+func TestNestedPastedLinksToOneChapter(t *testing.T) {
+	want := []string{"One Piece: 0", "One Piece/Chapter 1202: 2", "One Piece/Chapter 1202 [ja1]: 2"}
+	nested := Options{FolderMode: "nested"}
+
+	t.Run("one run", func(t *testing.T) {
+		s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+		s.run(t, nested, linkEN, linkJA, linkEN)
+		s.wantTree(t, want...)
+	})
+	t.Run("two runs", func(t *testing.T) {
+		s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+		s.run(t, nested, linkEN)
+		s.run(t, nested, linkJA)
+		s.wantTree(t, want...)
+
+		// Each link keeps its folder, even once the plain name is free again.
+		if err := os.RemoveAll(filepath.Join(s.root, "One Piece", "Chapter 1202")); err != nil {
+			t.Fatal(err)
+		}
+		if res := s.run(t, nested, linkJA); len(res.Saved) != 0 {
+			t.Errorf("saved %q again", res.Saved)
+		}
+		s.run(t, nested, linkEN)
+		s.wantTree(t, want...)
+	})
+	t.Run("same tag", func(t *testing.T) {
+		s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+		opts := Options{FolderMode: "nested", Versions: map[string]string{linkEN: "JA", linkJA: "JA"}}
+		s.run(t, opts, linkEN, linkJA)
+		s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1202 [JA ja1]: 2", "One Piece/Chapter 1202 [JA]: 2")
+	})
+	t.Run("same id", func(t *testing.T) {
+		s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1"}
+		pages := []string{"https://s.test/x/en/chapter-1", "https://s.test/x/ja/chapter-1", "https://s.test/x/fr/chapter-1"}
+		s.run(t, nested, pages...)
+		if got := s.tree(t); len(got) != 4 {
+			t.Fatalf("folders = %q, want three chapter folders", got)
+		}
+		if res := s.run(t, nested, pages[2], pages[1], pages[0]); len(res.Saved) != 0 {
+			t.Errorf("second run saved %q again", res.Saved)
+		}
+	})
+}
+
+func TestNestedSameLinkKeepsItsFolder(t *testing.T) {
+	s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1201"}
+	s.run(t, Options{FolderMode: "nested"}, "https://comix.to/title/pvry-one-piece/11963002-chapter-1201")
+	// The site has moved, and the listing has more versions than before.
+	moved := "https://comix.li/title/pvry-one-piece/11963002-chapter-1201/?page=1#top"
+	res := s.run(t, Options{FolderMode: "nested", Versions: map[string]string{moved: "TCB Scans"}}, moved)
+	if len(res.Saved) != 0 || len(res.Skipped) != 2 {
+		t.Errorf("saved %q, skipped %d; want both pages skipped", res.Saved, len(res.Skipped))
+	}
+	s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1201: 2")
+
+	other := "https://comix.li/title/pvry-one-piece/11963003-chapter-1201"
+	s.run(t, Options{FolderMode: "nested"}, other)
+	s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1201: 2", "One Piece/Chapter 1201 [11963003]: 2")
+}
+
+func TestNestedFolderFromOlderVersion(t *testing.T) {
+	nested := Options{FolderMode: "nested"}
+	setup := func(t *testing.T) (*chapterSite, string) {
+		s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+		s.run(t, nested, linkEN)
+		dir := filepath.Join(s.root, "One Piece", "Chapter 1202")
+		if err := os.Remove(filepath.Join(dir, dedup.ManifestName)); err != nil {
+			t.Fatal(err)
+		}
+		return s, dir
+	}
+
+	t.Run("resuming claims it", func(t *testing.T) {
+		s, dir := setup(t)
+		if res := s.run(t, nested, linkEN, linkJA); len(res.Saved) != 2 || len(res.Skipped) != 2 {
+			t.Errorf("saved %q, skipped %d; want 2 and 2", res.Saved, len(res.Skipped))
+		}
+		if got := dedup.FolderSource(dir); got != linkEN {
+			t.Errorf("source = %q, want %q", got, linkEN)
+		}
+		s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1202: 2", "One Piece/Chapter 1202 [ja1]: 2")
+	})
+	t.Run("a failed link does not claim it", func(t *testing.T) {
+		s, dir := setup(t)
+		s.broken = map[string]bool{linkJA: true}
+		s.run(t, nested, linkJA)
+		if got := dedup.FolderSource(dir); got != "" {
+			t.Errorf("source = %q, want none", got)
+		}
+		s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1202: 2")
+	})
+}
+
+func TestNestedFailedLinkLeavesNothing(t *testing.T) {
+	s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202", broken: map[string]bool{linkEN: true}}
+	if res := s.run(t, Options{FolderMode: "nested"}, linkEN); len(res.Failed) != 2 {
+		t.Errorf("Failed = %+v, want 2", res.Failed)
+	}
+	s.wantTree(t)
+
+	// The next link in the run gets the plain name.
+	s.run(t, Options{FolderMode: "nested"}, linkEN, linkJA)
+	s.wantTree(t, "One Piece: 0", "One Piece/Chapter 1202: 2")
+
+	// A folder that was there before stays.
+	s = &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202", broken: map[string]bool{linkEN: true}}
+	if err := os.MkdirAll(filepath.Join(s.root, "One Piece"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.run(t, Options{FolderMode: "nested"}, linkEN)
+	s.wantTree(t, "One Piece: 0")
+}
+
+func TestNestedHostileTagStaysInTheSeriesFolder(t *testing.T) {
+	s := &chapterSite{root: t.TempDir(), title: "One Piece - Chapter 1202"}
+	s.run(t, Options{FolderMode: "nested", Versions: map[string]string{linkEN: `..\..\[x]/` + strings.Repeat("y", 500)}}, linkEN)
+	got := s.tree(t)
+	if len(got) != 2 || !strings.HasPrefix(got[1], "One Piece/Chapter 1202 [.. .. (x) yyy") || !strings.HasSuffix(got[1], "y]: 2") {
+		t.Errorf("folders = %q", got)
+	}
+}
+
+func TestVersionsOutsideNestedChapterFolders(t *testing.T) {
+	versions := map[string]string{linkEN: "EN Official", linkJA: "JA"}
+	for _, tt := range []struct {
+		name, mode, title string
+		dir               string
+	}{
+		{"series", "series", "One Piece - Chapter 1202", "One Piece"},
+		{"none", "none", "One Piece - Chapter 1202", ""},
+		{"default", "", "One Piece - Chapter 1202", ""},
+		// Without a chapter name the pages go to the series folder.
+		{"nested without a chapter", "nested", "One Piece", "One Piece"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &chapterSite{root: t.TempDir(), title: tt.title}
+			res := s.run(t, Options{FolderMode: tt.mode, Versions: versions}, linkEN, linkJA)
+			if want := []string{"001.png", "002.png", "003.png", "004.png"}; !slices.Equal(res.Saved, want) {
+				t.Errorf("Saved = %q, want %q", res.Saved, want)
+			}
+			dir := filepath.Join(s.root, tt.dir)
+			if !slices.Equal(res.OutputDirs, []string{dir}) {
+				t.Errorf("OutputDirs = %q, want only %q", res.OutputDirs, dir)
+			}
+			if got := dedup.FolderSource(dir); got != "" {
+				t.Errorf("source = %q, want none", got)
+			}
+		})
+	}
+}
+
+func TestNestedWithoutFolderSource(t *testing.T) {
+	root := t.TempDir()
+	j := &Job{
+		Opts:     Options{OutputDir: root, FolderMode: "nested", Versions: map[string]string{"https://s.test/c": "JA"}},
+		Discover: func(_ context.Context, page string) ([]string, error) { return []string{page + "#1"}, nil },
+		Title:    func(string) string { return "One Piece - Chapter 1" },
+		Fetch: func(context.Context, string, string) (fetch.Image, error) {
+			return fetch.Image{Data: pngOf(4, 4), ContentType: "image/png"}, nil
+		},
+	}
+	res, err := j.Run(context.Background(), []string{"https://s.test/a", "https://s.test/b", "https://s.test/c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Links share the folder as before, and tags still apply.
+	want := []string{filepath.Join(root, "One Piece", "Chapter 1"), filepath.Join(root, "One Piece", "Chapter 1 [JA]")}
+	if !slices.Equal(res.OutputDirs, want) {
+		t.Errorf("OutputDirs = %q, want %q", res.OutputDirs, want)
 	}
 }

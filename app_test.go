@@ -213,3 +213,74 @@ func TestTrackSeriesCancelsOnlyTheCurrentListing(t *testing.T) {
 	endSecond()
 	a.CancelSeries()
 }
+
+func TestVersionTags(t *testing.T) {
+	queued := []string{
+		" mangafire.to/title/x/chapter/abc ",
+		"https://comix.li/title/x/1-chapter-1?q=a b",
+		"https://comix.li/title/é/2-chapter-1",
+	}
+	tags := versionTags(map[string]string{
+		queued[0]:                  "JA",
+		queued[1]:                  "EN Official",
+		queued[2]:                  "TCB Scans",
+		"ftp://bad.test":           "FR",
+		"":                         "DE",
+		"https://ok.test/untagged": "",
+	})
+	pages, err := normalizeURLs(queued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{pages[0]: "JA", pages[1]: "EN Official", pages[2]: "TCB Scans"}
+	if !reflect.DeepEqual(tags, want) {
+		t.Errorf("versionTags = %q, want %q", tags, want)
+	}
+}
+
+func TestStartJobSavesVersionsApart(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".png") {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write([]byte("\x89PNG\r\n\x1a\n" + r.URL.Path))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<title>One Piece - Chapter 1202</title><img src="` + r.URL.Path + `.png">`))
+	}))
+	defer srv.Close()
+
+	a := NewApp()
+	root := t.TempDir()
+	en, ja, pasted := srv.URL+"/en", srv.URL+"/ja", srv.URL+"/pasted"
+	err := a.StartJob([]string{en, ja, pasted}, JobOptions{
+		OutputDir:  root,
+		FolderMode: "nested",
+		Versions:   map[string]string{ja: "JA"},
+	})
+	if err != nil {
+		t.Fatalf("StartJob: %v", err)
+	}
+	a.mu.Lock()
+	done := a.done
+	a.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(20 * time.Second):
+			t.Fatal("job did not finish")
+		}
+	}
+	folders, err := a.ListFolders(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range folders {
+		got = append(got, f.Name)
+	}
+	chapter := filepath.Join("One Piece", "Chapter 1202")
+	if want := []string{chapter, chapter + " [JA]", chapter + " [pasted]"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("folders = %q, want %q", got, want)
+	}
+}

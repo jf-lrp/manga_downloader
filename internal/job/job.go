@@ -47,6 +47,10 @@ type Options struct {
 	// into OutputDir, "series" into OutputDir/<Series>, and "nested" into
 	// OutputDir/<Series>/<Chapter or Volume>.
 	FolderMode string
+	// Versions maps a page to the tag that sets it apart from other versions
+	// of the same chapter. "nested" adds it to the folder name, as in
+	// "Chapter 1202 [JA]"; the other modes ignore it.
+	Versions map[string]string
 	// TargetFormat forces all saved images in a folder to convert to this
 	// extension (e.g. "webp"). Empty unifies to the most common type.
 	TargetFormat string
@@ -126,7 +130,12 @@ type Job struct {
 	// ExistingHashes and RecordHashes enable duplicate-free resume per folder.
 	ExistingHashes func(dir string) map[string]bool
 	RecordHashes   func(dir string, hashes []string) error
-	OnEvent        func(Event)
+	// FolderSource and RecordSource read and note which page a "nested" folder
+	// belongs to, so that two versions of a chapter do not share one. Nil
+	// turns this off.
+	FolderSource func(dir string) string
+	RecordSource func(dir, pageURL string) error
+	OnEvent      func(Event)
 }
 
 // NewStatic returns a Job that reads pages as plain HTML.
@@ -166,6 +175,10 @@ type dirRun struct {
 	seen           map[string]bool
 	existingHashes map[string]bool
 	newHashes      []string
+	// source is the page a "nested" chapter folder is for; "" in folders that
+	// take several pages. claimed says one of its images is in the folder.
+	source  string
+	claimed bool
 }
 
 // Run processes pages in order and returns a summary. Each link is read and
@@ -248,10 +261,20 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 			title = j.Title(page)
 		}
 		targetDir := naming.ChapterDir(opts.OutputDir, opts.FolderMode, title, page)
+		source := ""
+		if opts.FolderMode == "nested" {
+			// Pages without a chapter name share the series folder, which
+			// belongs to no single page.
+			if parent, unit := naming.NestedDir(opts.OutputDir, title, page); unit != "" {
+				targetDir = j.versionDir(parent, unit, page)
+				source = page
+			}
+		}
 		dr, err := getDirRun(targetDir)
 		if err != nil {
 			return res, err
 		}
+		dr.source = source
 		var items []item
 		for _, u := range urls {
 			if !dr.seen[u] {
@@ -263,10 +286,22 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 		if len(items) == 0 {
 			continue
 		}
+		var created []string
+		if source != "" {
+			created = missingDirs(dr.dir, opts.OutputDir)
+		}
 		if err := os.MkdirAll(dr.dir, 0o755); err != nil {
 			return res, fmt.Errorf("create output folder: %w", err)
 		}
 		j.save(ctx, i+1, len(pages), items, dr, opts, types, &res)
+		if source != "" && !dr.claimed {
+			// Nothing was kept, so leave no empty folder and let another
+			// version of the chapter start fresh under this name.
+			for _, dir := range created {
+				_ = os.Remove(dir)
+			}
+			delete(dirsByPath, dr.dir)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return res, err
@@ -291,6 +326,74 @@ func (j *Job) Run(ctx context.Context, pages []string) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// versionDir returns the folder in parent for page's version of unit. A page
+// keeps the folder it was saved to before, even if its tag has changed since.
+// Otherwise it gets the tagged name, with an id from the link added if that
+// folder belongs to another page. A folder with no recorded source, as older
+// versions left them, counts as this page's.
+func (j *Job) versionDir(parent, unit, page string) string {
+	tag := j.Opts.Versions[page]
+	dir := filepath.Join(parent, naming.VersionName(unit, tag, ""))
+	if j.FolderSource == nil {
+		return dir
+	}
+	key := naming.LinkKey(page)
+	source := j.FolderSource(dir)
+	if source != "" && naming.LinkKey(source) == key {
+		return dir
+	}
+	entries, _ := os.ReadDir(parent)
+	for _, e := range entries {
+		if !e.IsDir() || !naming.IsVersionOf(e.Name(), unit) {
+			continue
+		}
+		own := filepath.Join(parent, e.Name())
+		if s := j.FolderSource(own); s != "" && naming.LinkKey(s) == key {
+			return own
+		}
+	}
+	if source == "" {
+		return dir
+	}
+	id := naming.LinkID(page)
+	if id != "" {
+		dir = filepath.Join(parent, naming.VersionName(unit, tag, id))
+		if j.FolderSource(dir) == "" {
+			return dir
+		}
+	}
+	// Links like /en/chapter-1 and /ja/chapter-1 have the same id.
+	hash := dedup.SHA256Hex([]byte(key))[:8]
+	return filepath.Join(parent, naming.VersionName(unit, tag, strings.TrimSpace(id+" "+hash)))
+}
+
+// claim notes that dr's folder holds an image of its page. It is saved right
+// away, so the next link sees it and a crash does not lose it.
+func (j *Job) claim(dr *dirRun) {
+	if dr.claimed {
+		return
+	}
+	dr.claimed = true
+	if dr.source != "" && j.RecordSource != nil {
+		_ = j.RecordSource(dr.dir, dr.source)
+	}
+}
+
+// missingDirs lists dir and its parents below root that do not exist yet,
+// deepest first.
+func missingDirs(dir, root string) []string {
+	var missing []string
+	root = filepath.Clean(root)
+	for dir != root {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			break
+		}
+		missing = append(missing, dir)
+		dir = filepath.Dir(dir)
+	}
+	return missing
 }
 
 // save downloads the items of link (1-based, of links) and writes the kept
@@ -326,6 +429,7 @@ func (j *Job) save(ctx context.Context, link, links int, items []item, dr *dirRu
 					ev.Kind, ev.Reason = Skipped, skip
 				} else if sum := dedup.SHA256Hex(o.img.Data); dr.existingHashes[sum] {
 					ev.Kind, ev.Reason = Skipped, "already saved in folder"
+					j.claim(dr)
 				} else {
 					name := naming.BuildName(dr.next, dr.startWidth, ext)
 					if err := writeFile(dr.dir, name, o.img.Data); err != nil {
@@ -336,6 +440,7 @@ func (j *Job) save(ctx context.Context, link, links int, items []item, dr *dirRu
 						dr.saved = append(dr.saved, name)
 						dr.savedIdx = append(dr.savedIdx, len(res.Saved))
 						dr.newHashes = append(dr.newHashes, sum)
+						j.claim(dr)
 						res.Saved = append(res.Saved, name)
 						if unmeasured {
 							res.Unmeasured++

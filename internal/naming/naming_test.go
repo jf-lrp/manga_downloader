@@ -426,3 +426,92 @@ func TestChapterDir(t *testing.T) {
 		})
 	}
 }
+
+func TestVersionName(t *testing.T) {
+	tests := []struct {
+		name, tag, id, want string
+	}{
+		{"no tag", "", "", "Chapter 1202"},
+		{"tag", "JA", "", "Chapter 1202 [JA]"},
+		{"id only", "", "4nror0j", "Chapter 1202 [4nror0j]"},
+		{"tag and id", "JA", "4nror0j", "Chapter 1202 [JA 4nror0j]"},
+		{"traversal", `..\..\Windows/System32`, "", "Chapter 1202 [.. .. Windows System32]"},
+		{"only dots", "..", "", "Chapter 1202"},
+		{"only illegal characters", `/\:*?"<>|`, "", "Chapter 1202"},
+		{"brackets", "[TCB] Scans]", "", "Chapter 1202 [(TCB) Scans)]"},
+		{"control and invisible characters", "J\x00A\u202e\u200b\r\nraw", "", "Chapter 1202 [JA raw]"},
+		{"trailing dots and spaces", " Scans Inc. . ", "", "Chapter 1202 [Scans Inc]"},
+		{"long tag keeps the bracket", strings.Repeat("あ", 300), "", "Chapter 1202 [" + strings.Repeat("あ", 40) + "]"},
+		{"long tag keeps the id", strings.Repeat("a", 300), "123", "Chapter 1202 [" + strings.Repeat("a", 40) + " 123]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := VersionName("Chapter 1202", tt.tag, tt.id)
+			if got != tt.want {
+				t.Errorf("VersionName(%q, %q) = %q, want %q", tt.tag, tt.id, got, tt.want)
+			}
+			if filepath.Base(got) != got || !IsVersionOf(got, "Chapter 1202") {
+				t.Errorf("%q is not a plain folder name for the chapter", got)
+			}
+		})
+	}
+}
+
+func TestIsVersionOf(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Chapter 120":        true,
+		"chapter 120 [JA]":   true,
+		"Chapter 1202":       false,
+		"Chapter 120.5":      false,
+		"Chapter 120.5 [JA]": false,
+		"Chapter 12":         false,
+		"Volume 120 [JA]":    false,
+		"Chapter 120 old":    false,
+	} {
+		if got := IsVersionOf(name, "Chapter 120"); got != want {
+			t.Errorf("IsVersionOf(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestLinkIDAndKey(t *testing.T) {
+	for link, want := range map[string]string{
+		"https://comix.li/title/pvry-one-piece/11963002-chapter-1201":   "11963002",
+		"https://mangafire.to/title/x-one-piece/chapter/4nror0j/?p=2#3": "4nror0j",
+		"https://site.test/read/x/en/chapter-1":                         "chapter-1",
+		"https://site.test/x/..%5C..%5Cevil":                            ".. .. evil",
+		"https://site.test/":                                            "",
+		"https://site.test/" + strings.Repeat("a", 90):                  strings.Repeat("a", 24),
+	} {
+		if got := LinkID(link); got != want {
+			t.Errorf("LinkID(%q) = %q, want %q", link, got, want)
+		}
+	}
+
+	const link = "https://comix.li/title/pvry-one-piece/11963002-chapter-1201"
+	for _, same := range []string{
+		"http://comix.to/title/pvry-one-piece/11963002-chapter-1201/",
+		link + "?page=2#top",
+	} {
+		if LinkKey(same) != LinkKey(link) {
+			t.Errorf("LinkKey(%q) = %q, want %q", same, LinkKey(same), LinkKey(link))
+		}
+	}
+	if LinkKey("https://comix.li/title/pvry-one-piece/11963003-chapter-1201") == LinkKey(link) {
+		t.Error("different links have the same key")
+	}
+}
+
+func TestNestedDir(t *testing.T) {
+	base := filepath.Join("downloads", "manga")
+	for _, tt := range []struct{ title, wantParent, wantUnit string }{
+		{"One Piece - Chapter 1202", filepath.Join(base, "One Piece"), "Chapter 1202"},
+		{"One Piece", filepath.Join(base, "One Piece"), ""},
+		{"Chapter 3", base, "Chapter 3"},
+		{"", base, ""},
+	} {
+		if parent, unit := NestedDir(base, tt.title, ""); parent != tt.wantParent || unit != tt.wantUnit {
+			t.Errorf("NestedDir(%q) = %q, %q; want %q, %q", tt.title, parent, unit, tt.wantParent, tt.wantUnit)
+		}
+	}
+}

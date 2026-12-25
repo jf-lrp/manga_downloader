@@ -376,6 +376,7 @@ func (a *App) StartJob(urls []string, opts JobOptions) error {
 			FolderMode:   opts.FolderMode,
 			TargetFormat: targetFormat,
 			PackCBZ:      opts.PackCBZ,
+			Versions:     versionTags(opts.Versions),
 		},
 		Discover:       src.Discover,
 		Title:          src.Title,
@@ -383,6 +384,8 @@ func (a *App) StartJob(urls []string, opts JobOptions) error {
 		Convert:        src.Convert,
 		ExistingHashes: dedup.ExistingHashes,
 		RecordHashes:   dedup.RecordHashes,
+		FolderSource:   dedup.FolderSource,
+		RecordSource:   dedup.RecordSource,
 		OnEvent: func(ev job.Event) {
 			if (ev.Kind == job.Saved || ev.Kind == job.Converted) && ev.Dir != "" {
 				a.files.setDir(ev.Dir)
@@ -459,15 +462,12 @@ func normalizeURLs(lines []string) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		if !strings.Contains(line, "://") {
-			line = "https://" + line
-		}
-		u, err := url.Parse(line)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			bad = append(bad, line)
+		page, ok := normalizeURL(line)
+		if !ok {
+			bad = append(bad, page)
 			continue
 		}
-		pages = append(pages, u.String())
+		pages = append(pages, page)
 	}
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("not a web address: %s", strings.Join(bad, ", "))
@@ -476,6 +476,32 @@ func normalizeURLs(lines []string) ([]string, error) {
 		return nil, errors.New("add at least one URL")
 	}
 	return pages, nil
+}
+
+// normalizeURL returns the address a job uses for one trimmed line, and
+// whether it is a web address.
+func normalizeURL(line string) (string, bool) {
+	if !strings.Contains(line, "://") {
+		line = "https://" + line
+	}
+	u, err := url.Parse(line)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return line, false
+	}
+	return u.String(), true
+}
+
+// versionTags keys the tags by the addresses normalizeURLs returns, since the
+// frontend sends them by the links as queued. Links that are not web
+// addresses are left out.
+func versionTags(versions map[string]string) map[string]string {
+	tags := make(map[string]string, len(versions))
+	for link, tag := range versions {
+		if page, ok := normalizeURL(strings.TrimSpace(link)); ok && tag != "" {
+			tags[page] = tag
+		}
+	}
+	return tags
 }
 
 // browserProfileDir keeps the browser's cookies between runs, so a site check
