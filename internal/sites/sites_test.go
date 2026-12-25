@@ -241,3 +241,14 @@ func TestScrollToEndWithSlotsAndCancel(t *testing.T) {
 		t.Errorf("steps = %d, want 2 before cancel took effect", steps)
 	}
 }
+
+func TestReportSeries(t *testing.T) {
+	ReportSeries(context.Background(), SeriesUpdate{Total: 1})
+
+	var got []SeriesUpdate
+	ctx := WithSeriesUpdates(context.Background(), func(u SeriesUpdate) { got = append(got, u) })
+	ReportSeries(ctx, SeriesUpdate{Total: 2})
+	if len(got) != 1 || got[0].Total != 2 {
+		t.Errorf("updates = %+v, want one with Total 2", got)
+	}
+}

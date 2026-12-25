@@ -29,7 +29,13 @@ import (
 const (
 	jobEvent = "job:event"
 	jobDone  = "job:done"
+	// seriesUpdate carries a SeriesProgress while FetchSeries runs.
+	seriesUpdate = "series:update"
 )
+
+// seriesTimeout is a last resort for a stuck series listing. Long series have
+// hundreds of list pages, and the user can cancel at any time.
+const seriesTimeout = 30 * time.Minute
 
 const requestTimeout = 30 * time.Second
 
@@ -53,6 +59,17 @@ type JobOptions struct {
 	ConvertWebP bool `json:"convertWebP"`
 	// PackCBZ creates a .cbz archive next to each downloaded folder.
 	PackCBZ bool `json:"packCBZ"`
+	// Versions maps a link to the tag that sets it apart from other versions
+	// of the same chapter, such as "JA" or "EN Official". Only the "nested"
+	// folder mode uses it.
+	Versions map[string]string `json:"versions"`
+}
+
+// SeriesProgress is sent with the series:update event. URL is the address
+// FetchSeries was called with.
+type SeriesProgress struct {
+	URL string `json:"url"`
+	sites.SeriesUpdate
 }
 
 // JobDone is sent with the job:done event when a job ends.
@@ -71,6 +88,10 @@ type App struct {
 	cancel context.CancelFunc
 	// done closes after the running job and its browser have finished cleaning up.
 	done chan struct{}
+	// seriesCancel stops the running FetchSeries; nil when none is running.
+	// seriesRun tells the current one from those it replaced.
+	seriesCancel context.CancelFunc
+	seriesRun    int
 	// files serves the viewer's folder under /files/.
 	files        *folderServer
 	settingsPath string
@@ -132,7 +153,8 @@ func (a *App) SupportedSites() []string {
 }
 
 // FetchSeries opens a MangaFire or Comix series URL in the headless browser
-// and returns its chapters and/or volumes in ascending order.
+// and returns its chapters and/or volumes in ascending order. Items also arrive
+// as series:update events as they are found. A new call cancels the previous one.
 func (a *App) FetchSeries(rawURL string, showBrowser bool) (sites.SeriesInfo, error) {
 	pages, err := normalizeURLs([]string{rawURL})
 	if err != nil {
@@ -151,8 +173,13 @@ func (a *App) FetchSeries(rawURL string, showBrowser bool) (sites.SeriesInfo, er
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(parentCtx, seriesTimeout)
+	defer a.trackSeries(cancel)()
+	ctx = sites.WithSeriesUpdates(ctx, func(u sites.SeriesUpdate) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, seriesUpdate, SeriesProgress{URL: rawURL, SeriesUpdate: u})
+		}
+	})
 
 	slog.Info("fetching series chapters", "url", pageURL, "visible", showBrowser)
 	src := source.New(fetch.New(requestTimeout), source.Options{
@@ -169,8 +196,38 @@ func (a *App) FetchSeries(rawURL string, showBrowser bool) (sites.SeriesInfo, er
 		slog.Warn("fetch series failed", "url", pageURL, "err", err)
 		return sites.SeriesInfo{}, err
 	}
-	slog.Info("fetched series chapters", "url", pageURL, "chapters", len(info.Chapters), "volumes", len(info.Volumes))
+	slog.Info("fetched series chapters", "url", pageURL, "chapters", len(info.Chapters), "volumes", len(info.Volumes), "warning", info.Warning)
 	return info, nil
+}
+
+// trackSeries makes cancel the one CancelSeries calls, after stopping any
+// earlier listing. The returned function ends the tracking and calls cancel.
+func (a *App) trackSeries(cancel context.CancelFunc) func() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.seriesCancel != nil {
+		a.seriesCancel()
+	}
+	a.seriesRun++
+	run := a.seriesRun
+	a.seriesCancel = cancel
+	return func() {
+		cancel()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.seriesRun == run {
+			a.seriesCancel = nil
+		}
+	}
+}
+
+// CancelSeries stops the running FetchSeries, if any.
+func (a *App) CancelSeries() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.seriesCancel != nil {
+		a.seriesCancel()
+	}
 }
 
 // PickFolder opens the native folder dialog at the closest existing folder to
@@ -368,6 +425,7 @@ func (a *App) StartJob(urls []string, opts JobOptions) error {
 // the shared profile lock is released cleanly.
 func (a *App) shutdown(_ context.Context) {
 	slog.Info("app shutting down")
+	a.CancelSeries()
 	a.mu.Lock()
 	cancel, done := a.cancel, a.done
 	a.mu.Unlock()

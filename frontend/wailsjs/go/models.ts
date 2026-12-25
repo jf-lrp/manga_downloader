@@ -26,6 +26,7 @@ export namespace main {
 	    folderMode: string;
 	    convertWebP: boolean;
 	    packCBZ: boolean;
+	    versions: Record<string, string>;
 	
 	    static createFrom(source: any = {}) {
 	        return new JobOptions(source);
@@ -42,6 +43,7 @@ export namespace main {
 	        this.folderMode = source["folderMode"];
 	        this.convertWebP = source["convertWebP"];
 	        this.packCBZ = source["packCBZ"];
+	        this.versions = source["versions"];
 	    }
 	}
 
@@ -74,6 +76,9 @@ export namespace sites {
 	    label: string;
 	    title?: string;
 	    group?: string;
+	    lang?: string;
+	    language?: string;
+	    type?: string;
 	    url: string;
 	
 	    static createFrom(source: any = {}) {
@@ -87,6 +92,9 @@ export namespace sites {
 	        this.label = source["label"];
 	        this.title = source["title"];
 	        this.group = source["group"];
+	        this.lang = source["lang"];
+	        this.language = source["language"];
+	        this.type = source["type"];
 	        this.url = source["url"];
 	    }
 	}
@@ -96,6 +104,7 @@ export namespace sites {
 	    url: string;
 	    chapters: SeriesItem[];
 	    volumes: SeriesItem[];
+	    warning?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new SeriesInfo(source);
@@ -108,6 +117,7 @@ export namespace sites {
 	        this.url = source["url"];
 	        this.chapters = this.convertValues(source["chapters"], SeriesItem);
 	        this.volumes = this.convertValues(source["volumes"], SeriesItem);
+	        this.warning = source["warning"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

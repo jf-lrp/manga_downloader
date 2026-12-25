@@ -189,3 +189,27 @@ func TestStartJobRejectsSeriesURL(t *testing.T) {
 		}
 	}
 }
+
+func TestTrackSeriesCancelsOnlyTheCurrentListing(t *testing.T) {
+	a := NewApp()
+	first, cancelFirst := context.WithCancel(context.Background())
+	endFirst := a.trackSeries(cancelFirst)
+
+	second, cancelSecond := context.WithCancel(context.Background())
+	endSecond := a.trackSeries(cancelSecond)
+	if first.Err() == nil {
+		t.Error("starting a second listing did not cancel the first")
+	}
+
+	// The replaced listing ending late must not detach the current one.
+	endFirst()
+	if second.Err() != nil {
+		t.Fatal("ending the first listing cancelled the second")
+	}
+	a.CancelSeries()
+	if second.Err() == nil {
+		t.Error("CancelSeries did not cancel the current listing")
+	}
+	endSecond()
+	a.CancelSeries()
+}

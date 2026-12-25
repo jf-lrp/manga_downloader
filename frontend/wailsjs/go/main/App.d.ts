@@ -6,6 +6,8 @@ import {main} from '../models';
 
 export function CancelJob():Promise<void>;
 
+export function CancelSeries():Promise<void>;
+
 export function DefaultFolder():Promise<string>;
 
 export function DeleteImages(arg1:string,arg2:Array<string>):Promise<void>;

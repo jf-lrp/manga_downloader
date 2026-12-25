@@ -38,9 +38,21 @@ type SeriesItem struct {
 	Number string `json:"number"`          // e.g. "79", "60.5", "6"
 	Label  string `json:"label"`           // e.g. "Ch. 79", "Volume 6"
 	Title  string `json:"title,omitempty"` // optional chapter subtitle
-	Group  string `json:"group,omitempty"` // optional scanlator group
-	URL    string `json:"url"`
+	Group  string `json:"group,omitempty"` // optional scanlator group or uploader
+	// Lang is the lowercase site language code, such as "en" or "pt-br", and
+	// Language its display name. Both are empty when the site shows none.
+	Lang     string `json:"lang,omitempty"`
+	Language string `json:"language,omitempty"`
+	// Type is TypeOfficial, TypeUnofficial, or "" when unknown.
+	Type string `json:"type,omitempty"`
+	URL  string `json:"url"`
 }
+
+// Values of SeriesItem.Type.
+const (
+	TypeOfficial   = "official"
+	TypeUnofficial = "unofficial"
+)
 
 // SeriesInfo holds the chapters and/or volumes discovered on a series page.
 type SeriesInfo struct {
@@ -49,6 +61,37 @@ type SeriesInfo struct {
 	URL      string       `json:"url"`
 	Chapters []SeriesItem `json:"chapters"`
 	Volumes  []SeriesItem `json:"volumes"`
+	// Warning says why the lists are incomplete, or is empty when they hold
+	// everything the site has.
+	Warning string `json:"warning,omitempty"`
+}
+
+// SeriesUpdate carries items found while a series page is still being read.
+type SeriesUpdate struct {
+	// Title is the series title, once known.
+	Title string `json:"title,omitempty"`
+	// Items are the entries found since the previous update.
+	Items []SeriesItem `json:"items"`
+	// Total is how many entries the site lists in all, or 0 if unknown.
+	Total int `json:"total"`
+}
+
+type seriesUpdateKey struct{}
+
+// WithSeriesUpdates attaches fn to ctx so ListSeries can hand over items as
+// it finds them. If fn is nil, ctx is returned unchanged.
+func WithSeriesUpdates(ctx context.Context, fn func(SeriesUpdate)) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, seriesUpdateKey{}, fn)
+}
+
+// ReportSeries passes u to the function stored in ctx, if any.
+func ReportSeries(ctx context.Context, u SeriesUpdate) {
+	if fn, ok := ctx.Value(seriesUpdateKey{}).(func(SeriesUpdate)); ok {
+		fn(u)
+	}
 }
 
 // SeriesLister is implemented by adapters that can list chapters/volumes

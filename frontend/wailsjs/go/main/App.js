@@ -6,6 +6,10 @@ export function CancelJob() {
   return window['go']['main']['App']['CancelJob']();
 }
 
+export function CancelSeries() {
+  return window['go']['main']['App']['CancelSeries']();
+}
+
 export function DefaultFolder() {
   return window['go']['main']['App']['DefaultFolder']();
 }

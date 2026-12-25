@@ -1,3 +1,5 @@
+import type { sites } from '../../wailsjs/go/models'
+
 // Mirrors the event payloads in internal/job and app.go. Wails only generates
 // types for bound method signatures, so these are kept by hand.
 
@@ -47,4 +49,13 @@ export interface JobDone {
   result: JobResult
   cancelled: boolean
   error?: string
+}
+
+// Sent as series:update while FetchSeries runs. url is the address passed to
+// FetchSeries; items are the entries found since the previous update.
+export interface SeriesProgress {
+  url: string
+  title?: string
+  items: sites.SeriesItem[] | null
+  total: number
 }
