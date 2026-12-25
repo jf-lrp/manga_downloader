@@ -41,8 +41,8 @@ You can add links in two ways:
 ### 2. Choose Save Folder & Layout
 - Click **Browse…** to choose your root folder (defaults to `Downloads\downloaded_images`).
 - Pick how downloaded folders are organized:
-  - **`\Series\Part\`** *(default)* — creates `<Root>\<Series>\Chapter X\` or `<Root>\<Series>\Volume X\`.
-  - **`\Series\`** — saves all selected links for that series into `<Root>\<Series>\`.
+  - **`\Series\Part\`** — creates `<Root>\<Series>\Chapter X\` or `<Root>\<Series>\Volume X\`.
+  - **`\Series\`** *(default)* — saves all selected links for that series into `<Root>\<Series>\`.
   - **`Current folder`** — saves pages directly into `<Root>\`.
 
 ### 3. Optional Settings

@@ -27,7 +27,7 @@
   let folder = $state('')
   let activeFolder = $state('')
   let subfolders = $state<main.FolderEntry[]>([])
-  let folderMode = $state<FolderMode>('nested')
+  let folderMode = $state<FolderMode>('series')
   let convertWebP = $state(false)
   let showBrowser = $state(false)
   let theme = $state<'dark' | 'light'>('dark')
