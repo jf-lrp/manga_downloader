@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -192,5 +193,70 @@ func TestExistingHashes_IgnoresCorruptManifest(t *testing.T) {
 	want := map[string]bool{SHA256Hex(imgBytes): true}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExistingHashes = %v, want %v", got, want)
+	}
+}
+
+func TestFolderSource(t *testing.T) {
+	const link = "https://comix.li/title/pvry-one-piece/11963002-chapter-1201"
+	dir := t.TempDir()
+	img := []byte("page")
+	imgPath := filepath.Join(dir, "001.jpg")
+	if err := os.WriteFile(imgPath, img, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := FolderSource(dir); got != "" {
+		t.Errorf("no manifest: source = %q, want none", got)
+	}
+
+	// A manifest from an older version has hashes but no source.
+	old := `{"version": 1, "hashes": ["aaa"]}`
+	if err := os.WriteFile(filepath.Join(dir, ManifestName), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := FolderSource(dir); got != "" {
+		t.Errorf("old manifest: source = %q, want none", got)
+	}
+
+	// The source and the hashes are written apart and keep each other.
+	if err := RecordSource(dir, link); err != nil {
+		t.Fatalf("RecordSource: %v", err)
+	}
+	if err := RecordHashes(dir, []string{"bbb"}); err != nil {
+		t.Fatalf("RecordHashes: %v", err)
+	}
+	if got := FolderSource(dir); got != link {
+		t.Errorf("source = %q, want %q", got, link)
+	}
+	want := map[string]bool{"aaa": true, "bbb": true, SHA256Hex(img): true}
+	if got := ExistingHashes(dir); !reflect.DeepEqual(got, want) {
+		t.Errorf("ExistingHashes = %v, want %v", got, want)
+	}
+	if runtime.GOOS == "windows" && !isHiddenFile(t, filepath.Join(dir, ManifestName)) {
+		t.Error("manifest is not hidden")
+	}
+
+	// Without images the folder belongs to nobody.
+	if err := os.Remove(imgPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := FolderSource(dir); got != "" {
+		t.Errorf("no images left: source = %q, want none", got)
+	}
+	if got := FolderSource(filepath.Join(dir, "missing")); got != "" {
+		t.Errorf("missing folder: source = %q, want none", got)
+	}
+}
+
+func TestRecordHashes_AddsNoSourceField(t *testing.T) {
+	dir := t.TempDir()
+	if err := RecordHashes(dir, []string{"aaa"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ManifestName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "source") {
+		t.Errorf("manifest has a source: %s", data)
 	}
 }

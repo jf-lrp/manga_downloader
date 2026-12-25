@@ -27,6 +27,9 @@ var viewableExts = map[string]bool{
 type manifestData struct {
 	Version int      `json:"version"`
 	Hashes  []string `json:"hashes"`
+	// Source is the page link the folder's images came from. Manifests from
+	// older versions, and folders that take several links, have none.
+	Source string `json:"source,omitempty"`
 }
 
 // SHA256Hex returns the lowercase hexadecimal SHA-256 digest of data.
@@ -53,16 +56,43 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func loadManifestHashes(manifestPath string) []string {
+// loadManifest returns an empty manifest if there is none or it is unreadable.
+func loadManifest(manifestPath string) manifestData {
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
-		return nil
+		return manifestData{}
 	}
 	var m manifestData
 	if err := json.Unmarshal(data, &m); err != nil {
+		return manifestData{}
+	}
+	return m
+}
+
+// FolderSource returns the page link recorded for dir, or "" if there is none
+// or dir has no viewable images left, so a stale manifest claims nothing.
+func FolderSource(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	for _, e := range entries {
+		if e.Type().IsRegular() && isViewable(e.Name()) {
+			return loadManifest(filepath.Join(dir, ManifestName)).Source
+		}
+	}
+	return ""
+}
+
+// RecordSource notes in dir's manifest which page link its images came from,
+// keeping the recorded hashes.
+func RecordSource(dir, link string) error {
+	m := loadManifest(filepath.Join(dir, ManifestName))
+	if link == "" || m.Source == link {
 		return nil
 	}
-	return m.Hashes
+	m.Source = link
+	return writeManifest(dir, m)
 }
 
 // ExistingHashes returns the set of SHA-256 hex digests for images present in dir
@@ -98,7 +128,7 @@ func ExistingHashes(dir string) map[string]bool {
 		}
 	}
 
-	for _, h := range loadManifestHashes(manifestPath) {
+	for _, h := range loadManifest(manifestPath).Hashes {
 		if h != "" {
 			hashes[h] = true
 		}
@@ -108,18 +138,14 @@ func ExistingHashes(dir string) map[string]bool {
 }
 
 // RecordHashes merges hashes into dir's manifest file, sorted and deduplicated,
-// writes atomically, and marks the manifest hidden on Windows.
+// keeping the recorded source.
 func RecordHashes(dir string, hashes []string) error {
 	if len(hashes) == 0 {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-
-	manifestPath := filepath.Join(dir, ManifestName)
+	m := loadManifest(filepath.Join(dir, ManifestName))
 	set := make(map[string]struct{})
-	for _, h := range loadManifestHashes(manifestPath) {
+	for _, h := range m.Hashes {
 		if h != "" {
 			set[h] = struct{}{}
 		}
@@ -138,15 +164,26 @@ func RecordHashes(dir string, hashes []string) error {
 		return nil
 	}
 	sort.Strings(merged)
+	m.Hashes = merged
+	return writeManifest(dir, m)
+}
 
-	payload, err := json.MarshalIndent(manifestData{
-		Version: 1,
-		Hashes:  merged,
-	}, "", "  ")
+// writeManifest replaces dir's manifest atomically and marks it hidden on
+// Windows. The version stays 1: older app versions ignore the source.
+func writeManifest(dir string, m manifestData) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	m.Version = 1
+	if m.Hashes == nil {
+		m.Hashes = []string{}
+	}
+	payload, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
 
+	manifestPath := filepath.Join(dir, ManifestName)
 	tmp := manifestPath + ".part"
 	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
 		return err
