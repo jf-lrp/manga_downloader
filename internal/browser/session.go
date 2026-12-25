@@ -51,8 +51,9 @@ type Options struct {
 
 // Browser is a running browser. Pages open as tabs in it.
 type Browser struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx     context.Context
+	cancel  context.CancelFunc
+	visible bool
 
 	convSem  chan struct{}
 	convMu   sync.Mutex
@@ -94,6 +95,7 @@ func Start(ctx context.Context, opts Options) (*Browser, error) {
 	b := &Browser{
 		ctx:       browserCtx,
 		cancel:    func() { browserCancel(); allocCancel() },
+		visible:   opts.Visible,
 		convSem:   make(chan struct{}, min(4, max(1, runtime.NumCPU()))),
 		spillRoot: opts.SpillDir,
 	}
@@ -294,6 +296,12 @@ func (b *Browser) Open(ctx context.Context, pageURL string) (*Page, error) {
 // Close closes the tab.
 func (p *Page) Close() {
 	p.cancel()
+}
+
+// Visible reports whether the user can see the page's window, and so act in it
+// by hand.
+func (p *Page) Visible() bool {
+	return p.browser != nil && p.browser.visible
 }
 
 // Eval runs JavaScript in the page, waits for a returned promise, and decodes

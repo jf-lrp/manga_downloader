@@ -41,12 +41,22 @@ var (
 	comixRetryWaits   = []time.Duration{5 * time.Second, 15 * time.Second}
 	comixListWait     = 45 * time.Second
 	comixPollInterval = 150 * time.Millisecond
+	// comixCheckWait is how long the user gets to complete a security check.
+	comixCheckWait = 5 * time.Minute
+	// comixReloadWait bounds how long the page may be out of reach after one.
+	comixReloadWait = 5 * time.Second
+	// comixVisible reports whether the user can see the page to do so.
+	comixVisible = (*browser.Page).Visible
 )
 
 var (
 	_ SeriesLister = Comix{}
 
 	comixNumberRe = regexp.MustCompile(`\d+(?:\.\d+)?`)
+
+	// errComixCheck is shown to the user as it is.
+	errComixCheck        = errors.New(`Comix is asking for a security check. Tick "Show browser window", try again, and complete the check in the window that opens`)
+	errComixCheckTimeout = errors.New("the Comix security check was not completed in time. Try again, and complete it in the browser window")
 
 	errComixTimeout = errors.New("timed out")
 	errComixTooLong = errors.New("too many chapter pages")
@@ -82,51 +92,134 @@ func (c Comix) IsSeriesURL(rawURL string) bool {
 }
 
 func (Comix) LoadAll(ctx context.Context, p *browser.Page) ([]string, error) {
-	if err := WaitFor(p, comixSlot+" img", 45*time.Second); err != nil {
-		return nil, err
+	// A check that comes up while scrolling leaves pages empty, so the reader
+	// is scrolled again once the user has completed it.
+	const tries = 3
+	for try := 1; ; try++ {
+		err := comixWait(ctx, p, comixListWait, func(s comixState) bool { return s.Reader && !s.Check })
+		if errors.Is(err, errComixTimeout) {
+			return nil, fmt.Errorf("the reader did not appear within %s. Try again later, or tick \"Show browser window\" to see what Comix shows", comixListWait)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if try > 1 {
+			if _, err := browser.Eval[bool](p, fmt.Sprintf(`(() => {
+				document.querySelector(%q)?.scrollTo(0, 0)
+				window.scrollTo(0, 0)
+				return true
+			})()`, comixScroller)); err != nil {
+				return nil, err
+			}
+		}
+
+		err = ScrollToEndWithProgress(ctx, p, comixScroller, comixSlot, 2*time.Minute)
+		if err == nil {
+			err = EverySlotHasImage(p, comixSlot)
+		}
+		if err == nil || ctx.Err() != nil || try == tries {
+			return nil, err
+		}
+		state, stateErr := browser.Eval[comixState](p, comixStateJS)
+		if stateErr != nil {
+			return nil, err
+		}
+		// With the window visible the user may have completed a check before
+		// the scrolling ended, so one more pass is worth it.
+		if !state.Check && (try > 1 || !comixVisible(p)) {
+			return nil, err
+		}
 	}
-	if err := ScrollToEndWithProgress(ctx, p, comixScroller, comixSlot, 2*time.Minute); err != nil {
-		return nil, err
-	}
-	return nil, EverySlotHasImage(p, comixSlot)
 }
 
 // comixHelpersJS defines what the scripts below share: rowsKey identifies the
-// chapters on show, and activePage is the label of the current pager button.
+// chapters on show, activePage is the label of the current pager button, and
+// checkShown reports whether Comix is showing its "Security check" dialog. The
+// app only ever looks at that dialog; completing it is up to the user.
 const comixHelpersJS = `
 	const rowLinks = () => [...document.querySelectorAll('ul.mchap-list > li.mchap-item a.mchap-row__primary')]
 	const rowsKey = () => rowLinks().map((a) => a.href).join(' ')
 	const activeButton = () => document.querySelector('nav.npager button.npager__num.is-active, nav.npager [aria-current="page"]')
 	const activePage = () => activeButton()?.textContent?.trim() || ''
+	const visible = (el) => {
+		const r = el.getBoundingClientRect()
+		return r.width > 0 && r.height > 0 && el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+	}
+	const checkShown = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')].some((d) => {
+		const labelledBy = (d.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+		const text = [
+			d.getAttribute('aria-label'), d.title, d.textContent,
+			...labelledBy.map((id) => document.getElementById(id)?.textContent),
+			...[...d.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label')),
+		].join(' ')
+		// A dialog kept in the page while closed does not count. An open one
+		// can have no size of its own when its content is positioned.
+		return /security\s+check/i.test(text) && !d.closest('[aria-hidden="true"]')
+			&& [d, ...d.querySelectorAll('*')].some(visible)
+	})
 `
 
 // comixState is what the waits look at.
 type comixState struct {
 	Rows   string `json:"rows"`
 	Active string `json:"active"`
+	Reader bool   `json:"reader"` // a reader page has its image
+	Check  bool   `json:"check"`  // the security check is showing
 }
 
 const comixStateJS = `(() => {` + comixHelpersJS + `
-	return { rows: rowsKey(), active: activePage() }
+	return {
+		rows: rowsKey(),
+		active: activePage(),
+		reader: !!document.querySelector('` + comixSlot + ` img'),
+		check: checkShown(),
+	}
 })()`
 
 // comixWait polls the page until ready accepts its state, or returns
-// errComixTimeout.
+// errComixTimeout. If a security check comes up first, it returns
+// errComixCheck, or, when the user can see the window, gives them time to
+// complete the check and then starts the timeout again.
 func comixWait(ctx context.Context, p *browser.Page, timeout time.Duration, ready func(comixState) bool) error {
 	deadline := time.Now().Add(timeout)
+	var checkDeadline, failingSince time.Time
 	for {
 		state, err := browser.Eval[comixState](p, comixStateJS)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err != nil {
-			return err
-		}
-		if ready(state) {
+		now := time.Now()
+		switch {
+		case err != nil:
+			// Completing a check can reload the page, which fails a script
+			// that runs at that moment.
+			if checkDeadline.IsZero() {
+				return err
+			}
+			if failingSince.IsZero() {
+				failingSince = now
+			}
+			if now.Sub(failingSince) > comixReloadWait {
+				return err
+			}
+		case ready(state):
 			return nil
-		}
-		if time.Now().After(deadline) {
+		case state.Check:
+			if !comixVisible(p) {
+				return errComixCheck
+			}
+			if checkDeadline.IsZero() {
+				checkDeadline = now.Add(comixCheckWait)
+			}
+			if now.After(checkDeadline) {
+				return errComixCheckTimeout
+			}
+			deadline = now.Add(timeout)
+			failingSince = time.Time{}
+		case now.After(deadline):
 			return errComixTimeout
+		default:
+			failingSince = time.Time{}
 		}
 		if err := sleepWithContext(ctx, comixPollInterval); err != nil {
 			return err
@@ -290,6 +383,10 @@ func comixNextPage(ctx context.Context, p *browser.Page, target int, prevRows st
 		return s.Rows != "" && s.Rows != prevRows && (notNumber != nil || s.Active == strconv.Itoa(target))
 	}
 
+	// With a check on screen this waits for the user, or gives up at once.
+	if err := comixWait(ctx, p, comixPageWait, func(s comixState) bool { return !s.Check }); err != nil {
+		return false, err
+	}
 	res, err := comixClickPage(p, target, prevRows)
 	if err != nil || res == comixNoNext {
 		return false, err
@@ -319,6 +416,8 @@ const comixNoNext = "none"
 func comixClickPage(p *browser.Page, target int, prevRows string) (string, error) {
 	return browser.Eval[string](p, fmt.Sprintf(`(() => {`+comixHelpersJS+`
 		const target = %d
+		// The page must not be used from under the dialog.
+		if (checkShown()) return 'blocked'
 		if (rowsKey() && rowsKey() !== %q) return 'moved'
 		const label = (b) => [b.textContent, b.getAttribute('aria-label'), b.title].join(' ').trim()
 		const enabled = [...document.querySelectorAll('nav.npager button')].filter(
@@ -350,6 +449,11 @@ func comixWarning(err error, count, total int) string {
 	switch {
 	case errors.Is(err, errComixTooLong), errors.Is(err, context.DeadlineExceeded):
 		return "This series took too long to read, so this list is incomplete " + loaded + "."
+	case errors.Is(err, errComixCheck):
+		return "Comix is asking for a security check, so this list is incomplete " + loaded +
+			`. Tick "Show browser window", try again, and complete the check in the window that opens.`
+	case errors.Is(err, errComixCheckTimeout):
+		return "The Comix security check was not completed in time, so this list is incomplete " + loaded + "."
 	case err != nil:
 		return "Comix stopped responding, so this list is incomplete " + loaded + "."
 	case count < total:

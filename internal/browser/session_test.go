@@ -114,6 +114,14 @@ func TestPageCapturesScriptedImages(t *testing.T) {
 	}
 }
 
+func TestPageVisible(t *testing.T) {
+	for _, visible := range []bool{true, false} {
+		if got := (&Page{browser: &Browser{visible: visible}}).Visible(); got != visible {
+			t.Errorf("Visible() = %v, want %v", got, visible)
+		}
+	}
+}
+
 func TestOpenReportsBadAddress(t *testing.T) {
 	b := startBrowser(t)
 	if _, err := b.Open(context.Background(), "http://127.0.0.1:1/unreachable"); err == nil {

@@ -526,6 +526,214 @@ func TestComixPaging(t *testing.T) {
 	})
 }
 
+// comixDialogJS lets a fake page show and close a dialog like Comix's.
+const comixDialogJS = `
+	const dialog = (html) => {
+		const holder = document.createElement('div')
+		holder.className = 'holder'
+		holder.innerHTML = html
+		document.body.append(holder)
+	}
+	const undialog = () => document.querySelector('.holder')?.remove()
+	const check = '<div role="dialog" aria-label="Security check"><div style="position:fixed;top:0">Tick the box</div></div>'
+`
+
+// comixFakeReader is a chapter page that, like the real reader, adds a page's
+// image once the page is scrolled into view, unless cfg.paused is set.
+const comixFakeReader = `<!doctype html>
+<style>.rpage-main { height: 300px; overflow-y: auto } .rpage-page { height: 200px }</style>
+<div class="rpage-main"></div>
+<script>` + comixDialogJS + `
+	const cfg = { paused: false }
+	const main = document.querySelector('.rpage-main')
+	const fill = () => {
+		for (const slot of main.children) {
+			const top = slot.offsetTop - main.offsetTop - main.scrollTop
+			if (cfg.paused || slot.firstChild || top > 300 || top < -200) continue
+			slot.innerHTML = '<img src="data:image/svg+xml,<svg xmlns=%27http://www.w3.org/2000/svg%27 width=%279%27 height=%279%27/>">'
+		}
+		onfill()
+	}
+	let onfill = () => {}
+	/*SETUP*/
+	main.innerHTML = '<div class="rpage-page"></div>'.repeat(14)
+	main.addEventListener('scroll', fill)
+	fill()
+</script>`
+
+func TestComixSecurityCheckHeadless(t *testing.T) {
+	b := startComixBrowser(t)
+	// Long enough that waiting it out would be noticed.
+	setComix(t, &comixListWait, 20*time.Second)
+	setComix(t, &comixPageWait, 20*time.Second)
+	const advice = `Tick "Show browser window", try again, and complete the check in the window that opens`
+
+	list := func(p *browser.Page) (SeriesInfo, error) { return (Comix{}).ListSeries(t.Context(), p) }
+	read := func(p *browser.Page) (SeriesInfo, error) {
+		_, err := (Comix{}).LoadAll(t.Context(), p)
+		return SeriesInfo{}, err
+	}
+	tests := []struct {
+		name, html, setup string
+		run               func(*browser.Page) (SeriesInfo, error)
+	}{
+		{"list", comixFakeSeries, comixDialogJS + `cfg.start = false; dialog(check)`, list},
+		{"list, labelled by a heading", comixFakeSeries, comixDialogJS + `cfg.start = false
+			dialog('<section role="dialog" aria-labelledby="h">Wait</section><h2 id="h">SECURITY  CHECK</h2>')`, list},
+		{"list, modal element", comixFakeSeries, comixDialogJS + `cfg.start = false
+			dialog('<dialog><h2>Security check</h2></dialog>'); $('dialog').showModal()`, list},
+		{"reader", comixFakeReader, `cfg.paused = true; dialog(check)`, read},
+		{"reader, over the first pages", comixFakeReader, `dialog(check)`, read},
+		{"reader, while scrolling", comixFakeReader, `onfill = () => {
+			if (main.scrollTop > 200 && !cfg.paused) { cfg.paused = true; dialog(check) }
+		}`, read},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := openComixFake(t, t.Context(), b, tt.html, tt.setup)
+			start := time.Now()
+			_, err := tt.run(p)
+			if err == nil || err.Error() != "Comix is asking for a security check. "+advice {
+				t.Errorf("err = %v", err)
+			}
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("took %s to give up", took)
+			}
+		})
+	}
+
+	for name, setup := range map[string]string{
+		"while a page loads":   `load = (n) => { if (n < 3) show(n); else { blank(); dialog(check) } }`,
+		"over a finished page": `cfg.total = 4884; load = (n) => { show(n); if (n === 2) dialog(check) }`,
+	} {
+		t.Run("list, "+name, func(t *testing.T) {
+			p := openComixFake(t, t.Context(), b, comixFakeSeries, comixDialogJS+setup)
+			info, err := list(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(info.Chapters) != 4 || !strings.HasPrefix(info.Warning, "Comix is asking for a security check, so this list is incomplete (4 of ") || !strings.HasSuffix(info.Warning, advice+".") {
+				t.Errorf("got %d chapters, warning %q", len(info.Chapters), info.Warning)
+			}
+			if name == "while a page loads" {
+				return
+			}
+			if clicks, err := browser.Eval[int](p, `cfg.clicks`); err != nil || clicks != 1 {
+				t.Errorf("clicked %d times (err %v), want no click under the dialog", clicks, err)
+			}
+		})
+	}
+}
+
+func TestComixIgnoresOtherDialogs(t *testing.T) {
+	b := startComixBrowser(t)
+	for name, html := range map[string]string{
+		"unrelated":   `<div role="dialog" aria-label="Sign in">Welcome back</div>`,
+		"not showing": `<div role="dialog" aria-label="Security check" style="display:none">Tick the box</div>`,
+		"faded out":   `<div style="opacity:0"><div role="dialog" aria-label="Security check">Tick the box</div></div>`,
+		"empty":       `<div role="dialog" aria-label="Security check"></div>`,
+		"aria-hidden": `<div aria-hidden="true"><div role="dialog">Security check</div></div>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup := comixDialogJS + fmt.Sprintf("dialog(%q)", html)
+			info, err := (Comix{}).ListSeries(t.Context(), openComixFake(t, t.Context(), b, comixFakeSeries, setup))
+			if err != nil || len(info.Chapters) != 6 || info.Warning != "" {
+				t.Errorf("list: %d chapters, warning %q, err %v", len(info.Chapters), info.Warning, err)
+			}
+			if name != "unrelated" {
+				return // the reader uses the same check
+			}
+			p := openComixFake(t, t.Context(), b, comixFakeReader, fmt.Sprintf("dialog(%q)", html))
+			if _, err := (Comix{}).LoadAll(t.Context(), p); err != nil {
+				t.Errorf("reader: %v", err)
+			}
+		})
+	}
+}
+
+// TestComixSecurityCheckVisible stands in for a user who completes the check
+// by having the page close the dialog itself after a while.
+func TestComixSecurityCheckVisible(t *testing.T) {
+	b := startComixBrowser(t)
+	setComix(t, &comixVisible, func(*browser.Page) bool { return true })
+	// The user takes longer than any other wait.
+	const solve = `const solve = (then) => setTimeout(() => { undialog(); then() }, 900)
+	`
+
+	t.Run("list", func(t *testing.T) {
+		for name, setup := range map[string]string{
+			"at the start": `cfg.start = false; dialog(check); solve(() => show(1))`,
+			"part way": `let asked = false; load = (n) => {
+				if (n !== 2 || asked) return show(n)
+				asked = true
+				dialog(check)
+				solve(() => show(2))
+			}`,
+			"over a finished page": `load = (n) => { show(n); if (n === 2) { dialog(check); solve(() => {}) } }`,
+			"page asked for again": `let ok = true; load = (n) => {
+				if (n === 2 && ok) { ok = false; dialog(check); solve(() => {}) } else show(n)
+			}`,
+		} {
+			t.Run(name, func(t *testing.T) {
+				p := openComixFake(t, t.Context(), b, comixFakeSeries, comixDialogJS+solve+setup)
+				info, err := (Comix{}).ListSeries(t.Context(), p)
+				if err != nil || len(info.Chapters) != 6 || info.Warning != "" {
+					t.Errorf("got %d chapters, warning %q, err %v", len(info.Chapters), info.Warning, err)
+				}
+			})
+		}
+	})
+
+	t.Run("page reloads", func(t *testing.T) {
+		p := openComixFake(t, t.Context(), b, comixFakeSeries, comixDialogJS+solve+`
+			if (!sessionStorage.done) {
+				cfg.start = false
+				dialog(check)
+				solve(() => { sessionStorage.done = 1; location.reload() })
+			}`)
+		info, err := (Comix{}).ListSeries(t.Context(), p)
+		if err != nil || len(info.Chapters) != 6 || info.Warning != "" {
+			t.Errorf("got %d chapters, warning %q, err %v", len(info.Chapters), info.Warning, err)
+		}
+	})
+
+	// The pages passed by while the check was up have to be loaded after it.
+	for name, ms := range map[string]int{
+		"reader, done after scrolling": 5000,
+		"reader, done before the end":  1200,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := openComixFake(t, t.Context(), b, comixFakeReader, fmt.Sprintf(`let asked = false
+				onfill = () => {
+					if (main.scrollTop < 200 || asked) return
+					asked = cfg.paused = true
+					dialog(check)
+					setTimeout(() => { undialog(); cfg.paused = false }, %d)
+				}`, ms))
+			if _, err := (Comix{}).LoadAll(t.Context(), p); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	t.Run("not completed", func(t *testing.T) {
+		setComix(t, &comixCheckWait, 200*time.Millisecond)
+		p := openComixFake(t, t.Context(), b, comixFakeSeries, comixDialogJS+`cfg.start = false; dialog(check)`)
+		if _, err := (Comix{}).ListSeries(t.Context(), p); !errors.Is(err, errComixCheckTimeout) {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := openComixFake(t, ctx, b, comixFakeSeries, comixDialogJS+`cfg.start = false; dialog(check)`)
+		time.AfterFunc(200*time.Millisecond, cancel)
+		if _, err := (Comix{}).ListSeries(ctx, p); !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	})
+}
+
 func TestComixThousands(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 100: "100", 4884: "4,884", 1234567: "1,234,567"} {
 		if got := comixThousands(n); got != want {
