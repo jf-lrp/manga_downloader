@@ -102,14 +102,28 @@ func TestComixSeriesLive(t *testing.T) {
 	}
 	defer p.Close()
 
-	info, err := (Comix{}).ListSeries(ctx, p)
+	total := 0
+	info, err := (Comix{}).ListSeries(WithSeriesUpdates(ctx, func(u SeriesUpdate) {
+		total = u.Total
+		t.Logf("update: %d new of %d", len(u.Items), u.Total)
+	}), p)
+	// What the page shows at the end tells a site change from a refusal.
+	shown, _ := browser.Eval[string](p, `JSON.stringify({
+		pager: [...document.querySelectorAll('nav.npager button')].map((b) => [b.textContent, b.getAttribute('aria-label'), b.disabled]),
+		dialogs: [...document.querySelectorAll('[role="dialog"], dialog')].map((d) => [d.getAttribute('aria-label'), d.textContent.slice(0, 200)]),
+		foot: document.querySelector('.mchap-foot__hint')?.textContent,
+	})`)
+	t.Logf("page at the end: %s", shown)
 	if err != nil {
 		t.Fatalf("ListSeries: %v", err)
 	}
-	if len(info.Chapters) == 0 {
-		t.Fatal("expected at least 1 chapter, got 0")
+	t.Logf("title=%q chapters=%d total=%d warning=%q", info.Title, len(info.Chapters), total, info.Warning)
+	for _, c := range info.Chapters[:min(5, len(info.Chapters))] {
+		t.Logf("%+v", c)
 	}
-	t.Logf("title=%q chapters=%d", info.Title, len(info.Chapters))
+	if info.Warning != "" || len(info.Chapters) < total {
+		t.Errorf("incomplete list: %d of %d", len(info.Chapters), total)
+	}
 }
 
 func TestComixIsSeriesURL(t *testing.T) {
@@ -136,10 +150,7 @@ func TestComixIsSeriesURL(t *testing.T) {
 }
 
 func TestComixListSeries(t *testing.T) {
-	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
-		t.Skip("no browser installed on this machine")
-	}
-
+	b := startComixBrowser(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/title/test-series", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -241,12 +252,6 @@ func TestComixListSeries(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	b, err := browser.Start(ctx, browser.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-
 	p, err := b.Open(ctx, srv.URL+"/title/test-series")
 	if err != nil {
 		t.Fatal(err)
@@ -272,10 +277,10 @@ func TestComixListSeries(t *testing.T) {
 	}
 
 	want := []SeriesItem{
-		{Kind: "chapter", Number: "1", Label: "Ch. 1", Title: "First", Group: "Alpha Scans", URL: srv.URL + "/title/test-series/10-ch-1"},
-		{Kind: "chapter", Number: "2", Label: "Ch. 2", Title: "Second", Group: "Beta Group", URL: srv.URL + "/title/test-series/20-ch-2"},
+		{Kind: "chapter", Number: "1", Label: "Ch. 1", Title: "First", Group: "Alpha Scans", Type: TypeUnofficial, URL: srv.URL + "/title/test-series/10-ch-1"},
+		{Kind: "chapter", Number: "2", Label: "Ch. 2", Title: "Second", Group: "Beta Group", Type: TypeUnofficial, URL: srv.URL + "/title/test-series/20-ch-2"},
 		{Kind: "chapter", Number: "9.5", Label: "Ch. 9.5", Title: "", Group: "", URL: srv.URL + "/title/test-series/95-ch-9-5"},
-		{Kind: "chapter", Number: "10", Label: "Ch. 10", Title: "Finale", Group: "Alpha Scans", URL: srv.URL + "/title/test-series/100-ch-10"},
+		{Kind: "chapter", Number: "10", Label: "Ch. 10", Title: "Finale", Group: "Alpha Scans", Type: TypeUnofficial, URL: srv.URL + "/title/test-series/100-ch-10"},
 	}
 	if !reflect.DeepEqual(info.Chapters, want) {
 		t.Fatalf("Chapters mismatch:\ngot:  %+v\nwant: %+v", info.Chapters, want)
@@ -301,6 +306,231 @@ func TestComixListSeries(t *testing.T) {
 	}
 	if !reflect.DeepEqual(info2.Chapters, want2) {
 		t.Fatalf("fallback Chapters mismatch:\ngot:  %+v\nwant: %+v", info2.Chapters, want2)
+	}
+}
+
+// comixFakeSeries is a series page of cfg.pages pages with two chapters each
+// and, like the real pager, buttons only for the pages around the current one.
+// The script given to openComixFake can change cfg or replace load.
+const comixFakeSeries = `<!doctype html>
+<title>Fake</title>
+<h1 class="mpage__title">Long Series</h1>
+<div class="mpage__chapters">
+	<ul class="mchap-list"></ul>
+	<div class="mchap-foot__hint"></div>
+	<nav class="npager"></nav>
+</div>
+<script>
+	const cfg = { pages: 3, total: 0, clicks: 0 }
+	const $ = (sel) => document.querySelector(sel)
+	const row = (n, secondary) => '<li class="mchap-item"><a class="mchap-row__primary" href="/title/x/' + n + '">'
+		+ '<span class="mchap-row__ch">Ch.' + n + '</span></a><div class="mchap-row__secondary">' + (secondary || '') + '</div></li>'
+	function showRows(page) {
+		$('.mchap-list').innerHTML = row(page * 2 - 1) + row(page * 2)
+	}
+	function showPager(page) {
+		const total = cfg.total || cfg.pages * 2
+		$('.mchap-foot__hint').textContent = 'Showing 1 to 2 of ' + total.toLocaleString('en-US') + ' items'
+		const nav = $('nav.npager')
+		nav.innerHTML = ''
+		const add = (text, to, cls) => {
+			const b = document.createElement('button')
+			b.textContent = text
+			b.className = cls
+			b.disabled = to < 1 || to > cfg.pages
+			b.onclick = () => { cfg.clicks++; load(to) }
+			nav.append(b)
+			return b
+		}
+		add('‹', page - 1, 'npager__nav')
+		const from = Math.max(1, page - 1)
+		for (let n = from; n <= Math.min(cfg.pages, page + (cfg.ahead ?? 1)); n++) {
+			const b = add(String(n), n, 'npager__num')
+			if (n === page) { b.classList.add('is-active'); b.setAttribute('aria-current', 'page') }
+		}
+		add('…', page, 'npager__gap')
+		add(String(cfg.pages), cfg.pages, 'npager__num')
+		add('›', page + 1, 'npager__nav')
+	}
+	function show(page) { showRows(page); showPager(page) }
+	let load = show
+	const blank = () => { $('.mpage__chapters').innerHTML = '' }
+	/*SETUP*/
+	if (cfg.start !== false) show(1)
+</script>`
+
+// startComixBrowser starts a browser, or skips the test if there is none, and
+// shortens the Comix waits so the tests stay quick.
+func startComixBrowser(t *testing.T) *browser.Browser {
+	t.Helper()
+	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
+		t.Skip("no browser installed on this machine")
+	}
+	setComix(t, &comixPagePause, 0)
+	setComix(t, &comixPollInterval, 5*time.Millisecond)
+	setComix(t, &comixPageWait, 150*time.Millisecond)
+	setComix(t, &comixRetryWaits, []time.Duration{50 * time.Millisecond, 100 * time.Millisecond})
+	setComix(t, &comixListWait, 500*time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	b, err := browser.Start(ctx, browser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return b
+}
+
+// setComix changes a package variable until the test ends.
+func setComix[T any](t *testing.T, v *T, to T) {
+	t.Helper()
+	old := *v
+	*v = to
+	t.Cleanup(func() { *v = old })
+}
+
+// openComixFake opens html with setup run in its script.
+func openComixFake(t *testing.T, ctx context.Context, b *browser.Browser, html, setup string) *browser.Page {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, strings.Replace(html, "/*SETUP*/", setup, 1))
+	}))
+	t.Cleanup(srv.Close)
+	p, err := b.Open(ctx, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+func TestComixVersionLabels(t *testing.T) {
+	b := startComixBrowser(t)
+	p := openComixFake(t, t.Context(), b, comixFakeSeries, `
+		cfg.pages = 1
+		cfg.total = 5
+		const group = (name, cls) => '<a class="mchap-row__group ' + cls + '"><span>' + name + '</span></a>'
+		const uploader = (name) => '<a class="mchap-row__uploader" title="Uploaded by ' + name + '"><span>' + name + '</span></a>'
+		showRows = () => {
+			$('.mchap-list').innerHTML = row(1, group('VIZ Media', 'is-official') + uploader('bot'))
+				+ row(2, group('Alpha Scans', '') + uploader('ann'))
+				+ row(3, uploader('ben'))
+				+ row(4, '<a class="mchap-row__uploader" title="Uploaded by cat"></a>')
+				+ row(5)
+		}`)
+	info, err := (Comix{}).ListSeries(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got [][2]string
+	for _, c := range info.Chapters {
+		got = append(got, [2]string{c.Group, c.Type})
+	}
+	want := [][2]string{
+		{"VIZ Media", TypeOfficial},
+		{"Alpha Scans", TypeUnofficial},
+		{"ben", TypeUnofficial},
+		{"cat", TypeUnofficial},
+		{"", ""},
+	}
+	if !reflect.DeepEqual(got, want) || info.Warning != "" {
+		t.Errorf("got %v, warning %q, want %v", got, info.Warning, want)
+	}
+}
+
+func TestComixPaging(t *testing.T) {
+	b := startComixBrowser(t)
+	const stopped = "Comix stopped responding, so this list is incomplete "
+	tests := []struct {
+		name, setup string
+		chapters    int
+		warning     string
+	}{
+		{"over 100 pages", `cfg.pages = 120`, 240, ""},
+		// Only the next button leads on; the last page's number must not be used.
+		{"next button", `cfg.pages = 6; cfg.ahead = 0`, 12, ""},
+		{"pager moves before the rows", `load = (n) => { showPager(n); setTimeout(() => showRows(n), 60) }`, 6, ""},
+		{"rows vanish while loading", `load = (n) => { $('.mchap-list').innerHTML = ''; setTimeout(() => show(n), 60) }`, 6, ""},
+		{"page arrives after the first wait", `cfg.pages = 6; load = (n) => setTimeout(() => show(n), n === 3 ? 180 : 0)`, 12, ""},
+		{"second click works", `load = (n) => { if (n !== 2 || cfg.clicks > 1) show(n) }`, 6, ""},
+		{"stalls", `cfg.total = 4884; load = (n) => { if (n < 3) show(n) }`, 4, stopped + "(4 of 4,884 loaded)."},
+		{"list vanishes", `load = (n) => n < 3 ? show(n) : blank()`, 4, stopped + "(4 of 6 loaded)."},
+		{"ends early", `cfg.total = 9`, 6, "Comix showed fewer chapters than it says it has, so this list is incomplete (6 of 9 loaded)."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := openComixFake(t, t.Context(), b, comixFakeSeries, tt.setup)
+			var updates []SeriesUpdate
+			ctx := WithSeriesUpdates(t.Context(), func(u SeriesUpdate) { updates = append(updates, u) })
+			info, err := (Comix{}).ListSeries(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Warning != tt.warning {
+				t.Errorf("Warning = %q, want %q", info.Warning, tt.warning)
+			}
+			if len(info.Chapters) != tt.chapters {
+				t.Fatalf("got %d chapters, want %d", len(info.Chapters), tt.chapters)
+			}
+			var reported []SeriesItem
+			for i, u := range updates {
+				if (u.Title == "Long Series") != (i == 0) || len(u.Items) != 2 || u.Total < tt.chapters {
+					t.Errorf("update %d = %+v", i, u)
+				}
+				reported = append(reported, u.Items...)
+			}
+			if !reflect.DeepEqual(reported, info.Chapters) {
+				t.Errorf("updates gave %d chapters, not the %d returned", len(reported), len(info.Chapters))
+			}
+		})
+	}
+
+	t.Run("too many pages", func(t *testing.T) {
+		setComix(t, &comixMaxSeriesPages, 2)
+		p := openComixFake(t, t.Context(), b, comixFakeSeries, "")
+		info, err := (Comix{}).ListSeries(t.Context(), p)
+		if err != nil || len(info.Chapters) != 4 || !strings.Contains(info.Warning, "incomplete (4 of 6 loaded)") {
+			t.Errorf("got %d chapters, warning %q, err %v", len(info.Chapters), info.Warning, err)
+		}
+	})
+
+	t.Run("nothing found", func(t *testing.T) {
+		p := openComixFake(t, t.Context(), b, comixFakeSeries, `cfg.start = false`)
+		_, err := (Comix{}).ListSeries(t.Context(), p)
+		if err == nil || !strings.Contains(err.Error(), "did not appear") {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		setComix(t, &comixPagePause, time.Minute)
+		ctx, cancel := context.WithCancel(t.Context())
+		p := openComixFake(t, ctx, b, comixFakeSeries, "")
+		_, err := (Comix{}).ListSeries(WithSeriesUpdates(ctx, func(SeriesUpdate) { cancel() }), p)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("out of time", func(t *testing.T) {
+		setComix(t, &comixPagePause, time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		p := openComixFake(t, ctx, b, comixFakeSeries, "")
+		info, err := (Comix{}).ListSeries(ctx, p)
+		if err != nil || !strings.Contains(info.Warning, "too long") {
+			t.Errorf("warning = %q, err = %v", info.Warning, err)
+		}
+	})
+}
+
+func TestComixThousands(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 100: "100", 4884: "4,884", 1234567: "1,234,567"} {
+		if got := comixThousands(n); got != want {
+			t.Errorf("comixThousands(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
 

@@ -2,9 +2,13 @@ package sites
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,16 +25,31 @@ const (
 	// comixSlot holds one page. Comments also sit inside the reader, so
 	// extraction is limited to the slots.
 	comixSlot = ".rpage-page"
+)
 
-	comixMaxSeriesPages = 100
-	comixPageWait       = 10 * time.Second
-	comixPollInterval   = 150 * time.Millisecond
+// Limits for reading a series page. Variables so tests can lower them.
+var (
+	// comixMaxSeriesPages only stops a pager that never ends; the longest
+	// series have a few hundred pages.
+	comixMaxSeriesPages = 2000
+	// comixPagePause keeps paging gentle: Comix starts refusing requests
+	// when the pages are read quickly.
+	comixPagePause = time.Second
+	comixPageWait  = 10 * time.Second
+	// comixRetryWaits are the extra waits before a page that did not appear
+	// is asked for again.
+	comixRetryWaits   = []time.Duration{5 * time.Second, 15 * time.Second}
+	comixListWait     = 45 * time.Second
+	comixPollInterval = 150 * time.Millisecond
 )
 
 var (
 	_ SeriesLister = Comix{}
 
 	comixNumberRe = regexp.MustCompile(`\d+(?:\.\d+)?`)
+
+	errComixTimeout = errors.New("timed out")
+	errComixTooLong = errors.New("too many chapter pages")
 )
 
 func init() { registered = append(registered, Comix{}) }
@@ -72,178 +91,278 @@ func (Comix) LoadAll(ctx context.Context, p *browser.Page) ([]string, error) {
 	return nil, EverySlotHasImage(p, comixSlot)
 }
 
-type comixSeriesMeta struct {
-	Title string `json:"title"`
-	URL   string `json:"url"`
-}
+// comixHelpersJS defines what the scripts below share: rowsKey identifies the
+// chapters on show, and activePage is the label of the current pager button.
+const comixHelpersJS = `
+	const rowLinks = () => [...document.querySelectorAll('ul.mchap-list > li.mchap-item a.mchap-row__primary')]
+	const rowsKey = () => rowLinks().map((a) => a.href).join(' ')
+	const activeButton = () => document.querySelector('nav.npager button.npager__num.is-active, nav.npager [aria-current="page"]')
+	const activePage = () => activeButton()?.textContent?.trim() || ''
+`
 
-type comixChapterRow struct {
-	URL   string `json:"url"`
-	Label string `json:"label"`
-	Title string `json:"title"`
-	Group string `json:"group"`
-}
-
-type comixNextResult struct {
-	HasNext    bool   `json:"hasNext"`
-	PrevHref   string `json:"prevHref"`
-	PrevActive string `json:"prevActive"`
-}
-
-// ListSeries extracts all paginated chapters from a Comix series page.
-func (c Comix) ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, error) {
-	if err := WaitFor(p, ".mpage__chapters ul.mchap-list li.mchap-item a.mchap-row__primary", 45*time.Second); err != nil {
-		return SeriesInfo{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return SeriesInfo{}, err
-	}
-
-	meta, err := browser.Eval[comixSeriesMeta](p, `(() => ({
-		title: document.querySelector('h1.mpage__title')?.textContent?.trim() || document.title || '',
-		url: location.href || '',
-	}))()`)
-	if err != nil {
-		return SeriesInfo{}, fmt.Errorf("read series metadata: %w", err)
-	}
-
-	seen := make(map[string]bool)
-	chapters := []SeriesItem{}
-
-	for pageNum := 1; pageNum <= comixMaxSeriesPages; pageNum++ {
-		if err := ctx.Err(); err != nil {
-			return SeriesInfo{}, err
-		}
-
-		rows, err := browser.Eval[[]comixChapterRow](p, `(() => {
-			const out = []
-			for (const item of document.querySelectorAll('ul.mchap-list > li.mchap-item')) {
-				const a = item.querySelector('a.mchap-row__primary')
-				if (!a || !a.href) continue
-				out.push({
-					url: a.href,
-					label: a.querySelector('.mchap-row__ch')?.textContent?.trim() || '',
-					title: a.querySelector('.mchap-row__title')?.textContent?.trim() || '',
-					group: item.querySelector('.mchap-row__group span')?.textContent?.trim()
-						|| item.querySelector('.mchap-row__group')?.textContent?.trim()
-						|| '',
-				})
-			}
-			return out
-		})()`)
-		if err != nil {
-			if ctx.Err() != nil {
-				return SeriesInfo{}, ctx.Err()
-			}
-			return SeriesInfo{}, fmt.Errorf("extract chapters on page %d: %w", pageNum, err)
-		}
-
-		for _, row := range rows {
-			if row.URL == "" || seen[row.URL] {
-				continue
-			}
-			seen[row.URL] = true
-			chapters = append(chapters, SeriesItem{
-				Kind:   "chapter",
-				Number: comixNumberRe.FindString(row.Label),
-				Label:  row.Label,
-				Title:  row.Title,
-				Group:  row.Group,
-				URL:    row.URL,
-			})
-		}
-
-		nextJS := fmt.Sprintf(`(() => {
-			const pager = document.querySelector('nav.npager')
-			if (!pager) return { hasNext: false, prevHref: '', prevActive: '' }
-			const isEnabled = (b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true'
-			const targetText = String(%d)
-			let nextBtn = [...pager.querySelectorAll('button.npager__num')].find(
-				(b) => isEnabled(b) && (b.textContent || '').trim() === targetText
-			)
-			if (!nextBtn) {
-				const active = pager.querySelector('button.npager__num.is-active, [aria-current="page"]')
-				if (active) {
-					nextBtn = [...pager.querySelectorAll('button')].find((b) => {
-						if (!isEnabled(b)) return false
-						const txt = (b.textContent || '').trim()
-						if (txt === '...' || txt === '…') return false
-						return (active.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-					})
-				}
-			}
-			if (!nextBtn) return { hasNext: false, prevHref: '', prevActive: '' }
-			const prevHref = document.querySelector('ul.mchap-list > li.mchap-item a.mchap-row__primary')?.href || ''
-			const prevActive = pager.querySelector('button.npager__num.is-active, [aria-current="page"]')?.textContent?.trim() || ''
-			// Direct JS click avoids pointer simulation that can trigger ad popups.
-			nextBtn.click()
-			return { hasNext: true, prevHref, prevActive }
-		})()`, pageNum+1)
-
-		nextRes, err := browser.Eval[comixNextResult](p, nextJS)
-		if err != nil {
-			if ctx.Err() != nil {
-				return SeriesInfo{}, ctx.Err()
-			}
-			return SeriesInfo{}, fmt.Errorf("advance chapter page %d: %w", pageNum, err)
-		}
-		if !nextRes.HasNext {
-			break
-		}
-
-		if err := waitForComixPageChange(ctx, p, nextRes.PrevHref, nextRes.PrevActive); err != nil {
-			return SeriesInfo{}, fmt.Errorf("wait for chapter page %d: %w", pageNum+1, err)
-		}
-		select {
-		case <-ctx.Done():
-			return SeriesInfo{}, ctx.Err()
-		case <-time.After(350 * time.Millisecond):
-		}
-	}
-
-	SortSeriesItems(chapters)
-	return SeriesInfo{
-		Site:     c.Name(),
-		Title:    meta.Title,
-		URL:      meta.URL,
-		Chapters: chapters,
-		Volumes:  []SeriesItem{},
-	}, nil
-}
-
-type comixPageState struct {
-	Href   string `json:"href"`
+// comixState is what the waits look at.
+type comixState struct {
+	Rows   string `json:"rows"`
 	Active string `json:"active"`
 }
 
-func waitForComixPageChange(ctx context.Context, p *browser.Page, prevHref, prevActive string) error {
-	const stateJS = `(() => ({
-		href: document.querySelector('ul.mchap-list > li.mchap-item a.mchap-row__primary')?.href || '',
-		active: document.querySelector('nav.npager button.npager__num.is-active, nav.npager [aria-current="page"]')?.textContent?.trim() || '',
-	}))()`
+const comixStateJS = `(() => {` + comixHelpersJS + `
+	return { rows: rowsKey(), active: activePage() }
+})()`
 
-	deadline := time.Now().Add(comixPageWait)
+// comixWait polls the page until ready accepts its state, or returns
+// errComixTimeout.
+func comixWait(ctx context.Context, p *browser.Page, timeout time.Duration, ready func(comixState) bool) error {
+	deadline := time.Now().Add(timeout)
 	for {
-		if err := ctx.Err(); err != nil {
-			return err
+		state, err := browser.Eval[comixState](p, comixStateJS)
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		state, err := browser.Eval[comixPageState](p, stateJS)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
 			return err
 		}
-		if state.Href != "" && (state.Href != prevHref || (prevActive != "" && state.Active != "" && state.Active != prevActive)) {
+		if ready(state) {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s", comixPageWait)
+			return errComixTimeout
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(comixPollInterval):
+		if err := sleepWithContext(ctx, comixPollInterval); err != nil {
+			return err
 		}
 	}
+}
+
+// ListSeries reads every page of a Comix series' chapter list. If Comix stops
+// answering part way, it returns the chapters found so far with a Warning.
+func (c Comix) ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, error) {
+	err := comixWait(ctx, p, comixListWait, func(s comixState) bool { return s.Rows != "" })
+	if errors.Is(err, errComixTimeout) {
+		return SeriesInfo{}, fmt.Errorf("the chapter list did not appear within %s. Try again later, or tick \"Show browser window\" to see what Comix shows", comixListWait)
+	}
+	if err != nil {
+		return SeriesInfo{}, err
+	}
+
+	info := SeriesInfo{Site: c.Name(), Chapters: []SeriesItem{}, Volumes: []SeriesItem{}}
+	total, err := comixReadPages(ctx, p, &info)
+	// Running out of time keeps what was found; cancelling does not.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return SeriesInfo{}, ctx.Err()
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if len(info.Chapters) == 0 {
+		if err == nil {
+			err = errors.New("found no chapters on the page")
+		}
+		return SeriesInfo{}, err
+	}
+	if err != nil {
+		slog.Warn("comix chapter list is incomplete", "url", info.URL, "chapters", len(info.Chapters), "total", total, "err", err)
+	}
+	info.Warning = comixWarning(err, len(info.Chapters), total)
+	SortSeriesItems(info.Chapters)
+	return info, nil
+}
+
+type comixListPage struct {
+	Title string            `json:"title"`
+	URL   string            `json:"url"`
+	Total int               `json:"total"`
+	Key   string            `json:"key"`
+	Rows  []comixChapterRow `json:"rows"`
+}
+
+type comixChapterRow struct {
+	URL      string `json:"url"`
+	Label    string `json:"label"`
+	Title    string `json:"title"`
+	Group    string `json:"group"`
+	Uploader string `json:"uploader"`
+	Official bool   `json:"official"`
+}
+
+const comixListPageJS = `(() => {` + comixHelpersJS + `
+	const text = (el, sel) => el?.querySelector(sel)?.textContent?.trim() || ''
+	const total = document.querySelector('.mchap-foot__hint')?.textContent?.match(/\bof\s+(\d[\d.,\s]*)/i)
+	return {
+		title: text(document, 'h1.mpage__title') || document.title || '',
+		url: location.href,
+		total: total ? Number(total[1].replace(/\D/g, '')) : 0,
+		key: rowsKey(),
+		rows: rowLinks().filter((a) => a.href).map((a) => {
+			const item = a.closest('li.mchap-item')
+			const group = item.querySelector('.mchap-row__group')
+			const uploader = item.querySelector('.mchap-row__uploader')
+			return {
+				url: a.href,
+				label: text(a, '.mchap-row__ch'),
+				title: text(a, '.mchap-row__title'),
+				group: text(group, 'span') || group?.textContent?.trim() || '',
+				uploader: text(uploader, 'span') || uploader?.textContent?.trim()
+					|| (uploader?.title || '').replace(/^uploaded by\s+/i, '').trim(),
+				official: !!group && (group.matches('.is-official') || !!group.querySelector('.is-official')),
+			}
+		}),
+	}
+})()`
+
+func (r comixChapterRow) item() SeriesItem {
+	it := SeriesItem{
+		Kind:   "chapter",
+		Number: comixNumberRe.FindString(r.Label),
+		Label:  r.Label,
+		Title:  r.Title,
+		Group:  r.Group,
+		URL:    r.URL,
+	}
+	if it.Group == "" {
+		it.Group = r.Uploader
+	}
+	switch {
+	case r.Official:
+		it.Type = TypeOfficial
+	case it.Group != "":
+		it.Type = TypeUnofficial
+	}
+	return it
+}
+
+// comixReadPages adds the chapters of every list page to info, reporting each
+// page's new ones as it goes. It returns how many chapters Comix says there
+// are, or 0 if it does not say. On an error info keeps what was found.
+func comixReadPages(ctx context.Context, p *browser.Page, info *SeriesInfo) (total int, err error) {
+	seen := make(map[string]bool)
+	for pageNum := 1; ; pageNum++ {
+		page, err := browser.Eval[comixListPage](p, comixListPageJS)
+		if err != nil {
+			return total, fmt.Errorf("read chapter page %d: %w", pageNum, err)
+		}
+		if page.Total > 0 {
+			total = page.Total
+		}
+		update := SeriesUpdate{Total: total}
+		if pageNum == 1 {
+			info.Title, info.URL = page.Title, page.URL
+			update.Title = page.Title
+		}
+		for _, row := range page.Rows {
+			if !seen[row.URL] {
+				seen[row.URL] = true
+				update.Items = append(update.Items, row.item())
+			}
+		}
+		info.Chapters = append(info.Chapters, update.Items...)
+		if len(update.Items) > 0 {
+			ReportSeries(ctx, update)
+		}
+
+		if total > 0 && len(info.Chapters) >= total {
+			return total, nil
+		}
+		if pageNum >= comixMaxSeriesPages {
+			return total, errComixTooLong
+		}
+		if err := sleepWithContext(ctx, comixPagePause); err != nil {
+			return total, err
+		}
+		more, err := comixNextPage(ctx, p, pageNum+1, page.Key)
+		if err != nil {
+			return total, fmt.Errorf("wait for chapter page %d: %w", pageNum+1, err)
+		}
+		if !more {
+			return total, nil
+		}
+	}
+}
+
+// comixNextPage moves the list to page target and waits for its rows to
+// replace the ones identified by prevRows. It returns false if there is no
+// further page.
+func comixNextPage(ctx context.Context, p *browser.Page, target int, prevRows string) (bool, error) {
+	shown := func(s comixState) bool {
+		// The pager can move before the rows do, and a skipped page would go
+		// unnoticed, so both have to match.
+		_, notNumber := strconv.Atoi(s.Active)
+		return s.Rows != "" && s.Rows != prevRows && (notNumber != nil || s.Active == strconv.Itoa(target))
+	}
+
+	res, err := comixClickPage(p, target, prevRows)
+	if err != nil || res == comixNoNext {
+		return false, err
+	}
+	err = comixWait(ctx, p, comixPageWait, shown)
+	for _, wait := range comixRetryWaits {
+		if !errors.Is(err, errComixTimeout) {
+			break
+		}
+		// The page may still arrive while waiting to ask again.
+		if err = comixWait(ctx, p, wait, shown); !errors.Is(err, errComixTimeout) {
+			break
+		}
+		if _, err = comixClickPage(p, target, prevRows); err == nil {
+			err = comixWait(ctx, p, comixPageWait, shown)
+		}
+	}
+	return err == nil, err
+}
+
+// comixNoNext is comixClickPage's result on the last page.
+const comixNoNext = "none"
+
+// comixClickPage clicks the pager button for page target. The pager only
+// shows the numbers around the current page, so it falls back to a "next"
+// button, but never to another number, which would skip pages.
+func comixClickPage(p *browser.Page, target int, prevRows string) (string, error) {
+	return browser.Eval[string](p, fmt.Sprintf(`(() => {`+comixHelpersJS+`
+		const target = %d
+		if (rowsKey() && rowsKey() !== %q) return 'moved'
+		const label = (b) => [b.textContent, b.getAttribute('aria-label'), b.title].join(' ').trim()
+		const enabled = [...document.querySelectorAll('nav.npager button')].filter(
+			(b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.classList.contains('is-disabled')
+		)
+		let button = enabled.find((b) => (b.textContent || '').trim() === String(target))
+		const active = activeButton()
+		// "Next" is relative, so it only helps from the page before target.
+		if (!button && active && (!/^\d+$/.test(activePage()) || activePage() === String(target - 1))) {
+			button = enabled.find((b) =>
+				active.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+				&& !/\d|\.\.\.|…|»|\blast\b/i.test(label(b)))
+		}
+		// An empty list is not the end of the list; it failed to load.
+		if (!button) return rowsKey() ? %q : 'empty'
+		// Direct JS click avoids pointer simulation that can trigger ad popups.
+		button.click()
+		return 'clicked'
+	})()`, target, prevRows, comixNoNext))
+}
+
+// comixWarning says why a list of count chapters is incomplete, or returns ""
+// if it is not. Err is what stopped the paging, and total is 0 if unknown.
+func comixWarning(err error, count, total int) string {
+	loaded := fmt.Sprintf("(%s loaded)", comixThousands(count))
+	if total > 0 {
+		loaded = fmt.Sprintf("(%s of %s loaded)", comixThousands(count), comixThousands(total))
+	}
+	switch {
+	case errors.Is(err, errComixTooLong), errors.Is(err, context.DeadlineExceeded):
+		return "This series took too long to read, so this list is incomplete " + loaded + "."
+	case err != nil:
+		return "Comix stopped responding, so this list is incomplete " + loaded + "."
+	case count < total:
+		return "Comix showed fewer chapters than it says it has, so this list is incomplete " + loaded + "."
+	}
+	return ""
+}
+
+// comixThousands formats n with thousands separators, such as "4,884".
+func comixThousands(n int) string {
+	digits := []byte(strconv.Itoa(n))
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = slices.Insert(digits, i, ',')
+	}
+	return string(digits)
 }
