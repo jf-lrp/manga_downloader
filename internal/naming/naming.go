@@ -153,10 +153,10 @@ var (
 		"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {},
 		"LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
 	}
-	trailingSiteSuffixRe = regexp.MustCompile(`(?i)\s*[-–—|:]\s*(?:MangaFire(?:\.to)?|Comix(?:\.to)?|MangaDex|Mangakakalot|Read\s+(?:Manga\s+)?Online\b.*)$`)
-	unitSepRe            = regexp.MustCompile(`(?i)^(.+?)\s*[-–—|:]\s*((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?(?:\s*[-–—:].*)?)$`)
+	trailingSiteSuffixRe = regexp.MustCompile(`(?i)\s*[-–—|:·]\s*(?:MangaFire(?:\.to)?|Comix(?:\.to)?|MangaDex|Mangakakalot|Read\s+(?:Manga\s+)?Online\b.*)$`)
+	unitSepRe            = regexp.MustCompile(`(?i)^(.+?)\s*[-–—|:·]\s*((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?(?:\s*[-–—:·].*)?)$`)
 	unitSpaceRe          = regexp.MustCompile(`(?i)^(.+?)\s+((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?)$`)
-	unitOnlyRe           = regexp.MustCompile(`(?i)^((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?)(?:\s*[-–—:].*)?$`)
+	unitOnlyRe           = regexp.MustCompile(`(?i)^((?:Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*\d+(?:\.\d+)?)(?:\s*[-–—:·].*)?$`)
 	unitPartsRe          = regexp.MustCompile(`(?i)^(Chapter|Ch\.?|Volume|Vol\.?|Episode|Ep\.?)\s*(\d+(?:\.\d+)?)`)
 	idPrefixRe           = regexp.MustCompile(`^[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*-(.+)$`)
 	idSuffixDotRe        = regexp.MustCompile(`^(.+)\.[a-zA-Z0-9]*[0-9][a-zA-Z0-9]*$`)

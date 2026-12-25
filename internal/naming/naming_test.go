@@ -271,6 +271,27 @@ func TestParseChapterTitle(t *testing.T) {
 			wantUnit:   "Chapter 12.5",
 		},
 		{
+			name:       "comix chapter with middle dot separator",
+			title:      "One Piece · Ch.1201",
+			pageURL:    "https://comix.li/title/pvry-one-piece/11963002-chapter-1201",
+			wantSeries: "One Piece",
+			wantUnit:   "Chapter 1201",
+		},
+		{
+			name:       "middle dot before subtitle and site suffix",
+			title:      "One Piece · Ch.1201 · Shuri · Comix",
+			pageURL:    "",
+			wantSeries: "One Piece",
+			wantUnit:   "Chapter 1201",
+		},
+		{
+			name:       "middle dot inside series name is kept",
+			title:      "Alpha · Beta · Ch.3",
+			pageURL:    "",
+			wantSeries: "Alpha · Beta",
+			wantUnit:   "Chapter 3",
+		},
+		{
 			name:       "read manga online free chained suffix",
 			title:      "Young Maid Sisters - Ep. 3 - MangaFire - Read Manga Online Free",
 			pageURL:    "",
