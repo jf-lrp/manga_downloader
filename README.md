@@ -2,7 +2,7 @@
 
 A lightweight Windows desktop app for downloading manga and manhwa from **MangaFire** and **Comix** in reading order, with a built-in viewer and reader.
 
-> **Supported sites:** **MangaFire** and **Comix** (any domain ending, such as `mangafire.to` or `comix.to`). Other sites are not supported.
+> **Supported sites:** **MangaFire** and **Comix** (any domain ending, such as `mangafire.to` or `comix.li`; older `comix.to` links still work). Other sites are not supported.
 
 ### Requirements
 - **Windows 10 or 11** (64-bit)
@@ -31,7 +31,7 @@ A lightweight Windows desktop app for downloading manga and manhwa from **MangaF
 
 ### 1. Add Manga Links
 You can add links in two ways:
-- **Paste a Series / Title URL** *(e.g. `https://mangafire.to/title/...` or `https://comix.to/title/...`)*:
+- **Paste a Series / Title URL** *(e.g. `https://mangafire.to/title/...` or `https://comix.li/title/...`)*:
   - A **Series Picker** opens automatically so you can choose either **Chapters** or **Volumes** (one type per selection).
   - Select individual items, `Shift+click` a range, type a range like `1-10, 15`, search by title/number, or filter by scanlation group on Comix, then click **Add selected**.
 - **Paste Chapter / Volume URLs directly:**
@@ -119,8 +119,8 @@ npm --prefix frontend run test
 > ```powershell
 > $env:MANGA_LIVE_MANGAFIRE = "https://mangafire.to/title/.../chapter/..."
 > $env:MANGA_LIVE_MANGAFIRE_SERIES = "https://mangafire.to/title/..."
-> $env:MANGA_LIVE_COMIX = "https://comix.to/title/.../..."
-> $env:MANGA_LIVE_COMIX_SERIES = "https://comix.to/title/..."
+> $env:MANGA_LIVE_COMIX = "https://comix.li/title/.../..."
+> $env:MANGA_LIVE_COMIX_SERIES = "https://comix.li/title/..."
 > go test -v -count=1 ./internal/sites -run Live
 > ```
 

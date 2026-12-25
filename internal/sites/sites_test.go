@@ -16,10 +16,11 @@ import (
 
 func TestHasLabel(t *testing.T) {
 	tests := map[string]bool{
+		"comix.li":     true,
 		"comix.to":     true,
-		"www.comix.to": true,
+		"www.comix.li": true,
 		"COMIX.cc":     true,
-		"notcomix.to":  false,
+		"notcomix.li":  false,
 		"comix-x.to":   false,
 	}
 	for host, want := range tests {
@@ -48,13 +49,13 @@ func TestIsSeriesURLAndSortSeriesItems(t *testing.T) {
 	if !IsSeriesURL("https://mangafire.to/title/82043-bouryoku-banzai") {
 		t.Error("expected mangafire series URL to match")
 	}
-	if !IsSeriesURL("comix.to/title/2rj2-bouryoku-banzai") {
+	if !IsSeriesURL("comix.li/title/2rj2-bouryoku-banzai") {
 		t.Error("expected comix series URL without scheme to match")
 	}
 	if IsSeriesURL("https://mangafire.to/title/82043-bouryoku-banzai/chapter/123") {
 		t.Error("chapter URL should not match IsSeriesURL")
 	}
-	if IsSeriesURL("https://comix.to/title/2rj2-bouryoku-banzai/11896910-chapter-79") {
+	if IsSeriesURL("https://comix.li/title/2rj2-bouryoku-banzai/11896910-chapter-79") {
 		t.Error("comix chapter URL should not match IsSeriesURL")
 	}
 	if IsSeriesURL("https://example.com/title/foo") {

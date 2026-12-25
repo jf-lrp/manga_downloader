@@ -266,7 +266,7 @@ func TestParseChapterTitle(t *testing.T) {
 		{
 			name:       "comix chapter with subtitle and site suffix",
 			title:      "Bouryoku Banzai - Ch. 12.5: The Beginning - Comix",
-			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-12.5",
+			pageURL:    "https://comix.li/title/2rj2-bouryoku-banzai/2596944-chapter-12.5",
 			wantSeries: "Bouryoku Banzai",
 			wantUnit:   "Chapter 12.5",
 		},
@@ -283,6 +283,13 @@ func TestParseChapterTitle(t *testing.T) {
 			pageURL:    "",
 			wantSeries: "One Piece",
 			wantUnit:   "Chapter 1201",
+		},
+		{
+			name:       "comix.li site suffix",
+			title:      "One Piece - Ch. 5 - Comix.li",
+			pageURL:    "",
+			wantSeries: "One Piece",
+			wantUnit:   "Chapter 5",
 		},
 		{
 			name:       "middle dot inside series name is kept",
@@ -336,14 +343,14 @@ func TestParseChapterTitle(t *testing.T) {
 		{
 			name:       "empty title falls back to comix URL with unit",
 			title:      "",
-			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-1",
+			pageURL:    "https://comix.li/title/2rj2-bouryoku-banzai/2596944-chapter-1",
 			wantSeries: "Bouryoku Banzai",
 			wantUnit:   "Chapter 1",
 		},
 		{
 			name:       "generic comix title falls back to URL",
 			title:      "Comix",
-			pageURL:    "https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-1",
+			pageURL:    "https://comix.li/title/2rj2-bouryoku-banzai/2596944-chapter-1",
 			wantSeries: "Bouryoku Banzai",
 			wantUnit:   "Chapter 1",
 		},

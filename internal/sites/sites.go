@@ -144,7 +144,7 @@ func For(pageURL string) Adapter {
 }
 
 // hasLabel reports whether one of host's dot-separated labels is label, so
-// "comix" matches comix.to, www.comix.to and comix.cc but not notcomix.to.
+// "comix" matches comix.li, www.comix.li and comix.cc but not notcomix.li.
 func hasLabel(host, label string) bool {
 	return slices.Contains(strings.Split(strings.ToLower(host), "."), label)
 }

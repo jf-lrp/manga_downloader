@@ -16,13 +16,13 @@ import (
 
 func TestNormalizeURLs(t *testing.T) {
 	got, err := normalizeURLs([]string{
-		"  https://comix.to/title/x/1-chapter-1 ",
+		"  https://comix.li/title/x/1-chapter-1 ",
 		"",
 		"mangafire.to/title/y/volume/2",
 		"http://example.com/page",
 	})
 	want := []string{
-		"https://comix.to/title/x/1-chapter-1",
+		"https://comix.li/title/x/1-chapter-1",
 		"https://mangafire.to/title/y/volume/2",
 		"http://example.com/page",
 	}
@@ -171,7 +171,7 @@ func TestAppSaveSettingsRejectsInvalidBrowserPath(t *testing.T) {
 func TestStartJobRejectsSeriesURL(t *testing.T) {
 	for _, seriesURL := range []string{
 		"https://mangafire.to/title/82043-bouryoku-banzai",
-		"https://comix.to/title/60j9r-one-piece",
+		"https://comix.li/title/60j9r-one-piece",
 	} {
 		a := NewApp()
 		err := a.StartJob([]string{seriesURL}, JobOptions{OutputDir: t.TempDir()})

@@ -18,7 +18,7 @@ import (
 
 func TestComixMatches(t *testing.T) {
 	for _, u := range []string{
-		"https://comix.to/title/2rj2-bouryoku-banzai/2596944-chapter-1",
+		"https://comix.li/title/2rj2-bouryoku-banzai/2596944-chapter-1",
 		"https://www.comix.cc/title/x/1-chapter-1",
 	} {
 		if got := For(u).Name(); got != "comix" {
@@ -29,7 +29,7 @@ func TestComixMatches(t *testing.T) {
 
 // liveURL returns the address in env, or skips the test. Live tests reach the
 // real site, so they only run when asked for, e.g.
-// MANGA_LIVE_COMIX=https://comix.to/title/... go test ./internal/sites/
+// MANGA_LIVE_COMIX=https://comix.li/title/... go test ./internal/sites/
 func liveURL(t *testing.T, env string) string {
 	t.Helper()
 	u := os.Getenv(env)
@@ -118,13 +118,13 @@ func TestComixIsSeriesURL(t *testing.T) {
 		url  string
 		want bool
 	}{
-		{"https://comix.to/title/2rj2-bouryoku-banzai", true},
-		{"comix.to/title/2rj2-bouryoku-banzai", true},
+		{"https://comix.li/title/2rj2-bouryoku-banzai", true},
+		{"comix.li/title/2rj2-bouryoku-banzai", true},
 		{"https://www.comix.cc/Title/x/", true},
-		{"https://comix.to/title/2rj2-bouryoku-banzai?tab=chapters", true},
-		{"https://comix.to/title/2rj2-bouryoku-banzai/11896910-chapter-79", false},
-		{"https://comix.to/title", false},
-		{"https://comix.to/", false},
+		{"https://comix.li/title/2rj2-bouryoku-banzai?tab=chapters", true},
+		{"https://comix.li/title/2rj2-bouryoku-banzai/11896910-chapter-79", false},
+		{"https://comix.li/title", false},
+		{"https://comix.li/", false},
 		{"https://example.com/title/foo", false},
 		{"", false},
 	}
