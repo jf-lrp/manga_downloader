@@ -33,7 +33,10 @@ A lightweight Windows desktop app for downloading manga and manhwa from **MangaF
 You can add links in two ways:
 - **Paste a Series / Title URL** *(e.g. `https://mangafire.to/title/...` or `https://comix.li/title/...`)*:
   - A **Series Picker** opens automatically so you can choose either **Chapters** or **Volumes** (one type per selection).
-  - Select individual items, `Shift+click` a range, type a range like `1-10, 15`, search by title/number, or filter by scanlation group on Comix, then click **Add selected**.
+  - Every version of every chapter is listed. MangaFire entries show their language, and chapters whether they are **Official** or **Unofficial**; Comix entries show the group or uploader and whether they are official.
+  - Rows appear while the list is still loading, and you can start selecting right away. Very long series take a few minutes. If a list is incomplete, the picker says so.
+  - Select individual items, `Shift+click` a range, or type a range like `1-10, 15`. Narrow the list by search, language, type, or group, then click **Add**.
+  - Tick **One version per chapter** to pick a single version of each chapter when selecting several at once. It uses your preferred language and type, and another language for chapters that have no version in yours.
 - **Paste Chapter / Volume URLs directly:**
   - Paste one URL (or multiple lines at once) into the box and press **Enter** or **Add**.
   - Drag rows to reorder; click **Pick…** on any queued series URL to open the picker later.
@@ -41,8 +44,8 @@ You can add links in two ways:
 ### 2. Choose Save Folder & Layout
 - Click **Browse…** to choose your root folder (defaults to `Downloads\downloaded_images`).
 - Pick how downloaded folders are organized:
-  - **`\Series\Part\`** — creates `<Root>\<Series>\Chapter X\` or `<Root>\<Series>\Volume X\`.
-  - **`\Series\`** *(default)* — saves all selected links for that series into `<Root>\<Series>\`.
+  - **`\Series\Part\`** — creates `<Root>\<Series>\Chapter X\` or `<Root>\<Series>\Volume X\`. Different versions of a chapter get their own folder, such as `Chapter X [JA]` or `Chapter X [EN Official]`.
+  - **`\Series\`** *(default)* — saves all selected links for that series into `<Root>\<Series>\`, whatever their language or version.
   - **`Current folder`** — saves pages directly into `<Root>\`.
 
 ### 3. Optional Settings
@@ -68,7 +71,7 @@ The right side updates live as pages finish downloading:
 | **LTR** / **RTL** & **Fit width** / **Fit height** | Reading direction and page scaling |
 | `←` / `→` or click left/right edge | Previous / Next page (flipped in **RTL**) |
 | `Page Up` / `Page Down` / `Space` | Previous / Next page |
-| `[` / `]` | Previous / Next chapter in the same series |
+| `[` / `]` | Previous / Next chapter in the same series, staying on the same version when there is one |
 | `+` / `-` / `0` or `Ctrl + Wheel` | Zoom in / out / reset |
 | Click page counter (`3 / 24`) | Jump directly to a page |
 | `F` | Toggle fullscreen |
@@ -78,7 +81,7 @@ The right side updates live as pages finish downloading:
 ### App Settings & Troubleshooting
 Click the **gear icon** (top left) to adjust concurrent downloads (**1–8** workers), pick a custom browser `.exe`, or open `%LocalAppData%\manga_downloader\logs\app.log`. The **sun/moon icon** switches between dark and light themes.
 
-- **Blocked or timing out on a site:** Tick **Show browser window** and try again (works for both the Series Picker and downloads) to pass any human verification check.
+- **Blocked or timing out on a site:** Tick **Show browser window** and try again (works for both the Series Picker and downloads) to pass any human verification check. Comix may ask for a **security check**: complete it in the window that opens, and the app carries on.
 - **"Access denied" when saving:** Check **Windows Security → Ransomware protection → Controlled folder access** if saving into `Downloads` or `Documents`, or choose a different folder.
 - **Reset saved site cookies:** Close the app and delete `%LocalAppData%\manga_downloader\browser`.
 

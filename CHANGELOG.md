@@ -4,6 +4,26 @@ All notable changes to **Manga Downloader** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Every version in the series picker:** All languages and all official and unofficial versions are listed and labelled, with filters for language, type, and group. MangaFire volumes are no longer limited to English.
+- **One version per chapter:** Optionally picks a single version of each chapter in your preferred language and type, falling back to another language when a chapter has no version in yours.
+- **Live loading:** Chapters appear in the picker while the list loads, with progress and a **Stop loading** button.
+- **Version folders:** With `\Series\Part\`, each version of a chapter gets its own folder, such as `Chapter 1202 [JA]`, and the reader's previous/next chapter stays on the same version.
+
+### Changed
+- `\Series\` is now the default folder option, so all of a manga's pages go into one folder. A folder option you already used is kept.
+- Comix is paged more slowly, because it stops answering when it is read too quickly.
+- Comix examples use the site's new address, `comix.li`. Links to `comix.to` still work.
+
+### Fixed
+- Long series were cut off after 100 list pages without any notice. Lists are now read to the end, and the picker says when one is incomplete.
+- A Comix listing that failed part way lost everything it had found.
+- Versions of a chapter were mixed together in one folder with `\Series\Part\`.
+- Comix folder names ended in a stray `·`.
+- When Comix asks for a security check, the app now says so and what to do, instead of timing out.
+
 ## [1.0.0] - 2026-12-02
 
 ### Changed
