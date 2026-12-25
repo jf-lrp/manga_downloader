@@ -1,12 +1,16 @@
 package sites
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +377,7 @@ func TestMangafireLive(t *testing.T) {
 	}
 }
 
+// TestMangafireListSeries uses a page without any filters.
 func TestMangafireListSeries(t *testing.T) {
 	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
 		t.Skip("no browser installed on this machine")
@@ -466,6 +471,9 @@ func TestMangafireListSeries(t *testing.T) {
 	if info.URL != seriesURL {
 		t.Errorf("URL = %q, want %q", info.URL, seriesURL)
 	}
+	if info.Warning != "" {
+		t.Errorf("Warning = %q, want none", info.Warning)
+	}
 	if len(info.Chapters) != 79 {
 		t.Fatalf("got %d chapters, want 79", len(info.Chapters))
 	}
@@ -474,7 +482,7 @@ func TestMangafireListSeries(t *testing.T) {
 		wantLabel := "Ch. " + wantNum
 		wantTitle := "Episode " + wantNum
 		wantURL := fmt.Sprintf("%s/title/82043-bouryoku-banzai/chapter/%s", srv.URL, wantNum)
-		if ch.Kind != "chapter" || ch.Number != wantNum || ch.Label != wantLabel || ch.Title != wantTitle || ch.URL != wantURL {
+		if ch.Kind != "chapter" || ch.Number != wantNum || ch.Label != wantLabel || ch.Title != wantTitle || ch.URL != wantURL || ch.Lang != "" || ch.Type != "" {
 			t.Fatalf("Chapters[%d] = %+v, want kind=chapter number=%q label=%q title=%q url=%q",
 				i, ch, wantNum, wantLabel, wantTitle, wantURL)
 		}
@@ -493,9 +501,438 @@ func TestMangafireListSeries(t *testing.T) {
 	}
 }
 
+// fakeEntry is one chapter or volume on the fake series page.
+type fakeEntry struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Name     string `json:"name"`
+	Flag     string `json:"flag"`
+	Official bool   `json:"official"`
+}
+
+// fakeSeries configures the fake series page.
+type fakeSeries struct {
+	Chapters []fakeEntry `json:"chapters"`
+	Volumes  []fakeEntry `json:"volumes"`
+	// Fail maps a request, "tab|language|type|page", to how many times it
+	// fails, and Hang lists requests that are never answered.
+	Fail map[string]int `json:"fail"`
+	Hang []string       `json:"hang"`
+	// KeepPage keeps the page number when a filter changes.
+	KeepPage bool `json:"keepPage"`
+	// Missing lists entries that are counted but never shown.
+	Missing []string `json:"missing"`
+}
+
+// fakeSeriesPage behaves like the live page: a filter shows its new label at
+// once but the old rows until the new ones arrive, a failed request leaves
+// them there with only a "--loading" class, asking again for what is already
+// selected does nothing, and pages seen before appear without loading.
+const fakeSeriesPage = `<body>
+<h1 class="hero__title">Fake Series</h1>
+<section class="chapters">
+	<div class="section-tabs" role="tablist"></div>
+	<div class="chapters__panel"></div>
+</section>
+<script>
+const cfg = %s
+const names = { gb: 'English', es: 'Spanish', mx: 'Spanish (LATAM)', br: 'Portuguese (Br)', xx: 'Klingon' }
+const perPage = { chapters: 3, volumes: 2 }
+const img = (f) => '<img class="flag" src="/w40/' + f + '.png">'
+const panel = document.querySelector('.chapters__panel')
+const tabs = document.querySelector('.section-tabs')
+const cache = {}
+const state = {
+	chapters: { language: 'All languages', type: 'All types', page: 1 },
+	volumes: { language: 'English', type: '', page: 1 },
+}
+const shown = {}
+let tab = 'chapters', menu = '', busy = false, stale = false
+const key = () => [tab, state[tab].language, state[tab].type, state[tab].page].join('|')
+
+function load() {
+	const s = state[tab], size = perPage[tab]
+	let rows = cfg[tab] || []
+	if (s.language !== 'All languages') rows = rows.filter((r) => names[r.flag] === s.language)
+	if (s.type === 'Official') rows = rows.filter((r) => r.official)
+	if (s.type === 'Unofficial') rows = rows.filter((r) => !r.official)
+	const last = Math.max(1, Math.ceil(rows.length / size))
+	const page = Math.min(s.page, last)
+	rows = rows.slice((page - 1) * size, page * size).filter((r) => !(cfg.missing || []).includes(r.id))
+	return { rows, page, last }
+}
+
+function request() {
+	const k = key()
+	if (cache[k]) {
+		shown[tab] = cache[k]
+		busy = stale = false
+		return render()
+	}
+	busy = stale = true
+	render()
+	if ((cfg.hang || []).includes(k)) return
+	setTimeout(() => {
+		if (key() !== k) return
+		busy = false
+		if (cfg.fail?.[k] > 0) {
+			cfg.fail[k]--
+			return render()
+		}
+		shown[tab] = cache[k] = load()
+		stale = false
+		render()
+	}, 4)
+}
+
+function set(change) {
+	const before = key()
+	Object.assign(state[tab], change)
+	if (key() !== before) request()
+	else render()
+}
+
+function dropdown(name, value, options) {
+	const flag = Object.keys(names).find((f) => names[f] === value)
+	const box = document.createElement('div')
+	box.className = 'dropdown'
+	box.innerHTML = '<button aria-label="' + name + ': ' + value + '">' + (flag ? img(flag) : '') +
+		'<span class="dropdown__value">' + value + '</span></button>'
+	box.firstChild.onclick = () => setTimeout(() => { menu = menu === name ? '' : name; render() }, 2)
+	if (menu === name) {
+		const list = document.createElement('div')
+		list.setAttribute('role', 'listbox')
+		for (const o of options) {
+			const b = document.createElement('button')
+			b.setAttribute('role', 'option')
+			b.innerHTML = (o.flag ? img(o.flag) : '') + '<span class="dropdown__option-name">' + o.name + '</span>'
+			b.onmousedown = () => {
+				menu = ''
+				const change = { [name === 'Language' ? 'language' : 'type']: o.name }
+				if (!cfg.keepPage) change.page = 1
+				set(change)
+			}
+			list.append(b)
+		}
+		box.append(list)
+	}
+	return box
+}
+
+function pager({ page, last }) {
+	const nav = document.createElement('nav')
+	nav.className = 'pagination'
+	const button = (text, label, to) => {
+		const b = document.createElement('button')
+		if (label) b.setAttribute('aria-label', label)
+		else b.className = 'pagination__page'
+		b.textContent = text
+		if (!label && to === page) b.setAttribute('aria-current', 'page')
+		b.onclick = () => set({ page: to })
+		nav.append(b)
+	}
+	const start = Math.max(1, Math.min(page - 2, last - 4))
+	if (last > 5 && page > 1) { button('', 'First page', 1); button('', 'Previous page', page - 1) }
+	for (let n = start; n <= Math.min(last, start + 4); n++) button(String(n), '', n)
+	if (last > 5 && page < last) { button('', 'Next page', page + 1); button('', 'Last page', last) }
+	return nav
+}
+
+function render() {
+	tabs.innerHTML = ''
+	for (const t of ['chapters', 'volumes']) {
+		if (!cfg[t]?.length) continue
+		const b = document.createElement('button')
+		b.setAttribute('role', 'tab')
+		b.setAttribute('aria-selected', String(t === tab))
+		b.textContent = t[0].toUpperCase() + t.slice(1)
+		b.onclick = () => {
+			if (t === tab) return
+			tab = t
+			state.volumes = { language: 'English', type: '', page: 1 }
+			shown.volumes = null
+			request()
+		}
+		tabs.append(b)
+	}
+	panel.innerHTML = ''
+	const data = shown[tab]
+	if (!data) {
+		panel.innerHTML = tab === 'chapters' ? '' : '<div class="chapters__toolbar"><span class="chapters__language-placeholder"></span></div>' +
+			'<div class="card-grid"><div class="card card--placeholder"></div></div>'
+		return
+	}
+	const s = state[tab]
+	const bar = document.createElement('div')
+	bar.className = 'chapters__toolbar'
+	const flags = [...new Set(cfg[tab].map((r) => r.flag))]
+	bar.append(dropdown('Language', s.language, [{ name: 'All languages' }, ...flags.map((f) => ({ name: names[f], flag: f }))]))
+	if (s.type) bar.append(dropdown('Chapter type', s.type, ['All types', 'Official', 'Unofficial'].map((name) => ({ name }))))
+	const list = document.createElement('div')
+	list.className = tab === 'chapters' ? 'chapters__list' : 'card-grid'
+	if (stale) list.classList.add(list.className + '--loading')
+	list.setAttribute('aria-busy', String(busy))
+	list.innerHTML = data.rows.map((r) => tab === 'chapters'
+		? '<div class="chapter"><a class="chapter__num" href="/title/x/chapter/' + r.id + '">' + img(r.flag) +
+			'<span class="chapter__label">' + r.label + '</span><span class="chapter__name">' + r.name + '</span></a></div>'
+		: '<a class="card volume-card" href="/title/x/volume/' + r.id + '">' +
+			(s.language === 'All languages' ? '<span class="volume-card__language">' + img(r.flag) + '</span>' : '') +
+			'<div class="card__title">' + r.label + '</div></a>').join('') || '<div class="chapters__empty">No chapters match.</div>'
+	panel.append(bar, list)
+	if (data.last > 1) panel.append(pager(data))
+}
+tab = cfg.chapters?.length ? 'chapters' : 'volumes'
+request()
+</script></body>`
+
+// fakeChapters returns n chapters that rotate through flags. Every third one
+// is official.
+func fakeChapters(n int, flags ...string) []fakeEntry {
+	var out []fakeEntry
+	for i := n; i >= 1; i-- {
+		out = append(out, fakeEntry{
+			ID:       fmt.Sprintf("c%d", i),
+			Label:    fmt.Sprintf("Ch. %d", i),
+			Name:     fmt.Sprintf("Episode %d", i),
+			Flag:     flags[i%len(flags)],
+			Official: i%3 == 0,
+		})
+	}
+	return out
+}
+
+func fakeVolumes(n int, flags ...string) []fakeEntry {
+	var out []fakeEntry
+	for i := n; i >= 1; i-- {
+		out = append(out, fakeEntry{ID: fmt.Sprintf("v%d", i), Label: fmt.Sprintf("Volume %d", i), Flag: flags[i%len(flags)]})
+	}
+	return out
+}
+
+func TestMangafireListSeriesVersions(t *testing.T) {
+	if _, err := browser.Locate(); errors.Is(err, browser.ErrNotFound) {
+		t.Skip("no browser installed on this machine")
+	}
+	timeout, pause := mangafirePageTimeout, mangafireRetryPause
+	mangafirePageTimeout, mangafireRetryPause = 1500*time.Millisecond, 10*time.Millisecond
+	defer func() { mangafirePageTimeout, mangafireRetryPause = timeout, pause }()
+
+	const all = "chapters|All languages|All types|"
+	const official = "chapters|All languages|Official|"
+	const unofficial = "chapters|All languages|Unofficial|"
+	unofficialOnly := fakeChapters(8, "gb")
+	for i := range unofficialOnly {
+		unofficialOnly[i].Official = false
+	}
+	repeated := fakeVolumes(6, "gb", "es")
+	repeated[3] = repeated[2]
+	tests := []struct {
+		name   string
+		series fakeSeries
+		// chapters and volumes are how many are found, all by default.
+		chapters, volumes int
+		// untyped means every chapter has an unknown type.
+		untyped bool
+		warning string
+	}{
+		{name: "over 100 pages", series: fakeSeries{Chapters: fakeChapters(320, "gb", "es", "mx", "br", "xx"), Volumes: fakeVolumes(23, "br", "es", "gb")}},
+		{name: "one page", series: fakeSeries{Chapters: fakeChapters(3, "gb")}},
+		{name: "volumes only", series: fakeSeries{Volumes: fakeVolumes(5, "gb", "es")}},
+		{name: "nothing official", series: fakeSeries{Chapters: unofficialOnly, Volumes: fakeVolumes(1, "gb")}},
+		{name: "page kept across filters", series: fakeSeries{Chapters: fakeChapters(40, "gb", "es"), Volumes: fakeVolumes(9, "gb", "es"), KeepPage: true}},
+		{
+			name: "every kind of request fails once",
+			series: fakeSeries{
+				Chapters: fakeChapters(40, "gb", "es"),
+				Volumes:  fakeVolumes(9, "gb", "es"),
+				Fail: map[string]int{
+					all + "14": 1, official + "1": 1, official + "3": 1, unofficial + "1": 1, unofficial + "9": 1,
+					"volumes|English||1": 1, "volumes|All languages||1": 1, "volumes|All languages||2": 1,
+				},
+			},
+		},
+		{
+			// The old rows stay under the "Official" label, and must not be
+			// taken for official ones.
+			name:    "type filter never loads",
+			series:  fakeSeries{Chapters: fakeChapters(20, "gb", "es"), Fail: map[string]int{official + "1": 9}},
+			untyped: true,
+		},
+		{
+			name:   "last page never loads",
+			series: fakeSeries{Chapters: fakeChapters(22, "gb"), Fail: map[string]int{all + "8": 2}},
+		},
+		{
+			name:     "paging fails",
+			series:   fakeSeries{Chapters: fakeChapters(40, "gb"), Fail: map[string]int{unofficial + "4": 9}},
+			chapters: 13 + 9,
+			warning:  "MangaFire stopped responding, so this list is incomplete (22 of about 40 loaded).",
+		},
+		{
+			name:     "paging hangs",
+			series:   fakeSeries{Chapters: fakeChapters(40, "gb"), Hang: []string{official + "2"}},
+			chapters: 3,
+			warning:  "MangaFire stopped responding, so this list is incomplete (3 of about 40 loaded).",
+		},
+		{
+			name: "volumes in other languages fail",
+			series: fakeSeries{Chapters: fakeChapters(6, "gb"), Volumes: fakeVolumes(6, "gb", "es"),
+				Fail: map[string]int{"volumes|All languages||1": 9}},
+			volumes: 3,
+			warning: "MangaFire stopped responding, so this list is incomplete (9 loaded).",
+		},
+		{
+			// A repeat may have pushed another entry off its page.
+			name:    "a volume shows twice",
+			series:  fakeSeries{Chapters: fakeChapters(3, "gb"), Volumes: repeated},
+			volumes: 5,
+			warning: "MangaFire showed fewer entries than it counts, so this list is incomplete (8 of about 9 loaded).",
+		},
+		{
+			name:     "a page misses a row",
+			series:   fakeSeries{Chapters: fakeChapters(20, "gb"), Missing: []string{"c10"}},
+			chapters: 19,
+			warning:  "MangaFire showed fewer entries than it counts, so this list is incomplete (19 of about 20 loaded).",
+		},
+	}
+
+	mux := http.NewServeMux()
+	for i, tt := range tests {
+		cfg, err := json.Marshal(tt.series)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.HandleFunc(fmt.Sprintf("/title/%d", i), func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, fakeSeriesPage, cfg)
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	b, err := browser.Start(ctx, browser.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	langs := map[string]mangafireLang{
+		"gb": {"en", "English"}, "es": {"es", "Spanish"}, "mx": {"es-la", "Spanish (LATAM)"},
+		"br": {"pt-br", "Portuguese (Br)"}, "xx": {"xx", "Klingon"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := b.Open(ctx, fmt.Sprintf("%s/title/%d", srv.URL, i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			var updates []SeriesUpdate
+			info, err := (Mangafire{}).ListSeries(WithSeriesUpdates(ctx, func(u SeriesUpdate) {
+				updates = append(updates, u)
+			}), p)
+			if err != nil {
+				t.Fatalf("ListSeries: %v", err)
+			}
+			if info.Warning != tt.warning {
+				t.Errorf("Warning = %q, want %q", info.Warning, tt.warning)
+			}
+			wantChapters := cmp.Or(tt.chapters, len(tt.series.Chapters))
+			wantVolumes := cmp.Or(tt.volumes, len(tt.series.Volumes))
+			if len(info.Chapters) != wantChapters || len(info.Volumes) != wantVolumes {
+				t.Errorf("got %d chapters and %d volumes, want %d and %d",
+					len(info.Chapters), len(info.Volumes), wantChapters, wantVolumes)
+			}
+
+			entries := make(map[string]fakeEntry)
+			for _, e := range append(slices.Clone(tt.series.Chapters), tt.series.Volumes...) {
+				entries[e.ID] = e
+			}
+			listed := make(map[string]SeriesItem)
+			for _, it := range append(slices.Clone(info.Chapters), info.Volumes...) {
+				e := entries[it.URL[strings.LastIndex(it.URL, "/")+1:]]
+				want := SeriesItem{
+					Kind: "volume", Number: mangafireNumRe.FindString(e.Label), Label: e.Label, Title: e.Name,
+					Lang: langs[e.Flag].code, Language: langs[e.Flag].name, URL: it.URL,
+				}
+				if strings.HasPrefix(e.ID, "c") {
+					want.Kind = "chapter"
+					want.Type = TypeUnofficial
+					if e.Official {
+						want.Type = TypeOfficial
+					}
+					if tt.untyped {
+						want.Type = ""
+					}
+				}
+				if it != want {
+					t.Fatalf("got %+v, want %+v", it, want)
+				}
+				listed[it.URL] = it
+			}
+
+			reported := 0
+			for i, u := range updates {
+				if (u.Title == "Fake Series") != (i == 0) {
+					t.Errorf("updates[%d].Title = %q", i, u.Title)
+				}
+				for _, it := range u.Items {
+					reported++
+					if listed[it.URL] != it {
+						t.Fatalf("reported %+v, listed %+v", it, listed[it.URL])
+					}
+				}
+			}
+			if reported != len(info.Chapters)+len(info.Volumes) {
+				t.Errorf("updates held %d items, want %d", reported, len(info.Chapters)+len(info.Volumes))
+			}
+			if total := updates[len(updates)-1].Total; tt.warning == "" && total != reported {
+				t.Errorf("last Total = %d, want %d", total, reported)
+			}
+		})
+	}
+
+	t.Run("cancel", func(t *testing.T) {
+		p, err := b.Open(ctx, srv.URL+"/title/0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		listCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		updates := 0
+		_, err = (Mangafire{}).ListSeries(WithSeriesUpdates(listCtx, func(SeriesUpdate) {
+			if updates++; updates == 3 {
+				stop()
+			}
+		}), p)
+		if !errors.Is(err, context.Canceled) || updates != 3 {
+			t.Errorf("err = %v after %d updates, want context.Canceled after 3", err, updates)
+		}
+	})
+}
+
+func TestMangafireWarning(t *testing.T) {
+	tests := []struct {
+		stalled      bool
+		found, total int
+		want         string
+	}{
+		{false, 10, 10, ""},
+		{false, 11, 10, ""},
+		{true, 640, 7266, "MangaFire stopped responding, so this list is incomplete (640 of about 7,266 loaded)."},
+		{true, 1234567, 0, "MangaFire stopped responding, so this list is incomplete (1,234,567 loaded)."},
+	}
+	for _, tt := range tests {
+		if got := mangafireWarning(tt.stalled, tt.found, tt.total); got != tt.want {
+			t.Errorf("mangafireWarning(%v, %d, %d) = %q, want %q", tt.stalled, tt.found, tt.total, got, tt.want)
+		}
+	}
+}
+
 func TestMangafireSeriesLive(t *testing.T) {
 	seriesURL := liveURL(t, "MANGA_LIVE_MANGAFIRE_SERIES")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	b, err := browser.Start(ctx, browser.Options{})
 	if err != nil {
@@ -508,12 +945,25 @@ func TestMangafireSeriesLive(t *testing.T) {
 	}
 	defer p.Close()
 
-	info, err := (Mangafire{}).ListSeries(ctx, p)
+	reported, total := 0, 0
+	start := time.Now()
+	info, err := (Mangafire{}).ListSeries(WithSeriesUpdates(ctx, func(u SeriesUpdate) {
+		reported += len(u.Items)
+		total = u.Total
+	}), p)
 	if err != nil {
-		t.Fatalf("ListSeries: %v", err)
+		t.Fatalf("ListSeries: %v (after %d of %d items)", err, reported, total)
+	}
+	t.Logf("title=%q chapters=%d volumes=%d reported=%d total=%d warning=%q in %s", info.Title,
+		len(info.Chapters), len(info.Volumes), reported, total, info.Warning, time.Since(start).Round(time.Second))
+	counts := make(map[string]int)
+	for _, it := range append(slices.Clone(info.Chapters), info.Volumes...) {
+		counts[fmt.Sprintf("%s lang=%s (%s) type=%q", it.Kind, it.Lang, it.Language, it.Type)]++
+	}
+	for _, k := range slices.Sorted(maps.Keys(counts)) {
+		t.Logf("%5d %s", counts[k], k)
 	}
 	if len(info.Chapters) == 0 {
-		t.Fatal("expected at least 1 chapter")
+		t.Error("expected at least 1 chapter")
 	}
-	t.Logf("title=%q chapters=%d volumes=%d", info.Title, len(info.Chapters), len(info.Volumes))
 }

@@ -234,12 +234,6 @@ func missingPages(numbers []int, expected int) []string {
 
 var mangafireNumRe = regexp.MustCompile(`\d+(?:\.\d+)?`)
 
-const (
-	mangafirePollInterval = 150 * time.Millisecond
-	mangafirePageTimeout  = 10 * time.Second
-	mangafireMaxPages     = 100
-)
-
 // IsSeriesURL reports whether rawURL points to a Mangafire series/title page.
 func (m Mangafire) IsSeriesURL(rawURL string) bool {
 	s := strings.TrimSpace(rawURL)
@@ -267,32 +261,141 @@ type mangafireMeta struct {
 	URL   string `json:"url"`
 }
 
+// mangafireListWait bounds how long one Eval waits in the page, so a cancelled
+// listing stops soon.
+const mangafireListWait = time.Second
+
+// mangafireMaxPages guards against a pager that never ends. One Piece, one of
+// the longest series, has 364 pages.
+const mangafireMaxPages = 2000
+
+// Variables so tests can shorten them.
+var (
+	// mangafirePageTimeout bounds the wait for one page of a list.
+	mangafirePageTimeout = 10 * time.Second
+	// mangafireRetryPause gives the site a moment before a failed page is
+	// asked for again.
+	mangafireRetryPause = time.Second
+)
+
+// errMangafireStalled means a list page, tab or filter did not load, even
+// after a retry.
+var errMangafireStalled = errors.New("mangafire stopped responding while listing the series")
+
+const (
+	mangafireLanguage = "Language"
+	mangafireType     = "Chapter type"
+)
+
+// mangafireLang is a language as the app shows it.
+type mangafireLang struct{ code, name string }
+
+// mangafireLangs maps the site's flag icons to languages. The names are only
+// used for flags missing from the page's own language list.
+var mangafireLangs = map[string]mangafireLang{
+	"gb": {"en", "English"},
+	"us": {"en", "English"},
+	"es": {"es", "Spanish"},
+	"mx": {"es-la", "Spanish (LATAM)"},
+	"ar": {"es-la", "Spanish (LATAM)"},
+	"fr": {"fr", "French"},
+	"jp": {"ja", "Japanese"},
+	"br": {"pt-br", "Portuguese (Br)"},
+	"pt": {"pt", "Portuguese"},
+	"kr": {"ko", "Korean"},
+	"cn": {"zh", "Chinese"},
+	"tw": {"zh-hk", "Chinese (Traditional)"},
+	"hk": {"zh-hk", "Chinese (Traditional)"},
+	"de": {"de", "German"},
+	"it": {"it", "Italian"},
+	"ru": {"ru", "Russian"},
+	"ua": {"uk", "Ukrainian"},
+	"pl": {"pl", "Polish"},
+	"cz": {"cs", "Czech"},
+	"tr": {"tr", "Turkish"},
+	"id": {"id", "Indonesian"},
+	"my": {"ms", "Malay"},
+	"ph": {"tl", "Filipino"},
+	"vn": {"vi", "Vietnamese"},
+	"th": {"th", "Thai"},
+	"in": {"hi", "Hindi"},
+	"sa": {"ar", "Arabic"},
+	"ir": {"fa", "Persian"},
+	"il": {"he", "Hebrew"},
+	"nl": {"nl", "Dutch"},
+	"hu": {"hu", "Hungarian"},
+	"ro": {"ro", "Romanian"},
+	"bg": {"bg", "Bulgarian"},
+	"gr": {"el", "Greek"},
+	"se": {"sv", "Swedish"},
+	"dk": {"da", "Danish"},
+}
+
 type mangafireRawItem struct {
 	URL   string `json:"url"`
 	Label string `json:"label"`
 	Title string `json:"title"`
+	Flag  string `json:"flag"`
 }
 
-type mangafireRawPage struct {
-	Items      []mangafireRawItem `json:"items"`
-	FirstHref  string             `json:"firstHref"`
-	ActivePage string             `json:"activePage"`
+// mangafireList is one page of the chapter or volume list.
+type mangafireList struct {
+	// State is "ready", "empty", "loading", "failed" (the site gave up on the
+	// request) or "missing" (the page has no such control).
+	State string             `json:"state"`
+	Items []mangafireRawItem `json:"items"`
+	Page  int                `json:"page"`
+	// LastPage is the highest page number shown, which is the real last page
+	// only when HasNext is false.
+	LastPage int  `json:"lastPage"`
+	HasNext  bool `json:"hasNext"`
+	// Language and Type are the chosen dropdown values, or "" without one.
+	Language string `json:"language"`
+	Type     string `json:"type"`
 }
 
-type mangafireNavState struct {
-	FirstHref  string `json:"firstHref"`
-	ActivePage string `json:"activePage"`
+func (l mangafireList) more() bool { return l.HasNext || l.LastPage > l.Page }
+
+// mangafireView says which list must be showing before its rows are read.
+// Zero values accept anything.
+type mangafireView struct {
+	kind     string
+	language string
+	typ      string
+	page     int
+	notPage  int // any page but this one
 }
 
-type mangafireVolumesState struct {
-	HasVolumeCard bool   `json:"hasVolumeCard"`
-	HasChapters   bool   `json:"hasChapters"`
-	HasPanel      bool   `json:"hasPanel"`
-	PanelHTML     string `json:"panelHTML"`
+type mangafireOption struct {
+	Name string `json:"name"`
+	Flag string `json:"flag"`
+}
+
+// mangafireAll returns the option that shows everything, such as "All
+// languages", or "".
+func mangafireAll(options []mangafireOption) string {
+	for _, o := range options {
+		if o.Flag == "" && strings.HasPrefix(o.Name, "All ") {
+			return o.Name
+		}
+	}
+	return ""
+}
+
+// mangafireLister collects the lists of one series page.
+type mangafireLister struct {
+	p     *browser.Page
+	title string // sent with the first update
+	langs map[string]string
+	seen  map[string]bool
+	// total is how many entries the site lists, as far as known.
+	total    int
+	chapters []SeriesItem
+	volumes  []SeriesItem
 }
 
 // ListSeries discovers the series title, URL, chapters, and volumes on a
-// Mangafire series page, handling chapter/volume tabs and pagination.
+// Mangafire series page, in every language.
 func (Mangafire) ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return SeriesInfo{}, err
@@ -303,299 +406,542 @@ func (Mangafire) ListSeries(ctx context.Context, p *browser.Page) (SeriesInfo, e
 		}
 		return SeriesInfo{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return SeriesInfo{}, err
-	}
 
 	meta, err := browser.Eval[mangafireMeta](p, `(() => ({
 		title: (document.querySelector('h1.hero__title')?.textContent || '').trim() || document.title.trim(),
 		url: location.href,
 	}))()`)
 	if err != nil {
+		if ctx.Err() != nil {
+			return SeriesInfo{}, ctx.Err()
+		}
 		return SeriesInfo{}, fmt.Errorf("read series metadata: %w", err)
 	}
 
-	// Ensure Chapters tab is active if present.
-	clickedChapters, err := browser.Eval[bool](p, `(() => {
-		const tabs = [...document.querySelectorAll('section.chapters .section-tabs button[role="tab"]')]
-		const tab = tabs.find((b) => /\bchapters\b/i.test((b.textContent || '').trim()))
-		if (tab && tab.getAttribute('aria-selected') !== 'true') {
-			tab.click()
-			return true
-		}
-		return false
-	})()`)
-	if err != nil {
-		return SeriesInfo{}, fmt.Errorf("select chapters tab: %w", err)
+	l := &mangafireLister{
+		p:     p,
+		title: meta.Title,
+		langs: make(map[string]string),
+		seen:  make(map[string]bool),
 	}
-	if clickedChapters {
-		if err := mangafireWaitSelector(ctx, p, "div.chapters__list a.chapter__num", 5*time.Second); err != nil {
-			return SeriesInfo{}, err
-		}
+	err = l.listChapters(ctx)
+	if err == nil {
+		// Last, because the site forgets the volume filter on a tab change.
+		err = l.listVolumes(ctx)
 	}
-
-	chaptersItemsExpr := `[...document.querySelectorAll('div.chapters__list > div.chapter')].flatMap((row) => {
-		const a = row.querySelector('a.chapter__num')
-		if (!a || !a.href) return []
-		const label = (row.querySelector('span.chapter__label')?.textContent || a.textContent || '').trim()
-		const title = (row.querySelector('span.chapter__name')?.textContent || '').trim()
-		return [{ url: a.href, label, title }]
-	})`
-	chapters, err := mangafireCollectPaginated(ctx, p, "chapter", "div.chapters__list a.chapter__num", chaptersItemsExpr)
-	if err != nil {
+	if ctx.Err() != nil {
+		return SeriesInfo{}, ctx.Err()
+	}
+	if err != nil && len(l.chapters)+len(l.volumes) == 0 {
 		return SeriesInfo{}, err
 	}
 
-	// Switch to Volumes tab if present and collect volumes.
-	hasVolumesTab, err := browser.Eval[bool](p, `(() => {
-		const tabs = [...document.querySelectorAll('section.chapters .section-tabs button[role="tab"]')]
-		const volTab = tabs.find((b) => /volumes/i.test((b.textContent || '').trim()))
-		if (!volTab) return false
-		volTab.click()
-		return true
-	})()`)
-	if err != nil {
-		return SeriesInfo{}, fmt.Errorf("select volumes tab: %w", err)
-	}
-
-	var volumes []SeriesItem
-	if hasVolumesTab {
-		if err := mangafireWaitVolumes(ctx, p, mangafirePageTimeout); err != nil {
-			return SeriesInfo{}, err
-		}
-		volumesItemsExpr := `[...document.querySelectorAll('a.card.volume-card')].flatMap((a) => {
-			if (!a.href) return []
-			const label = (a.querySelector('div.card__title')?.textContent || a.textContent || '').trim()
-			return [{ url: a.href, label, title: '' }]
-		})`
-		volumes, err = mangafireCollectPaginated(ctx, p, "volume", "a.card.volume-card", volumesItemsExpr)
-		if err != nil {
-			return SeriesInfo{}, err
-		}
-	}
-
-	SortSeriesItems(chapters)
-	SortSeriesItems(volumes)
-
+	SortSeriesItems(l.chapters)
+	SortSeriesItems(l.volumes)
 	return SeriesInfo{
 		Site:     "mangafire",
 		Title:    meta.Title,
 		URL:      meta.URL,
-		Chapters: chapters,
-		Volumes:  volumes,
+		Chapters: l.chapters,
+		Volumes:  l.volumes,
+		Warning:  mangafireWarning(err != nil, len(l.chapters)+len(l.volumes), l.total),
 	}, nil
 }
 
-func mangafireCollectPaginated(ctx context.Context, p *browser.Page, kind, firstSelector, itemsExpr string) ([]SeriesItem, error) {
-	seen := make(map[string]bool)
+// mangafireWarning tells the user what is missing, or returns "" when the
+// list is complete.
+func mangafireWarning(stalled bool, found, total int) string {
+	if !stalled && found >= total {
+		return ""
+	}
+	loaded := mangafireThousands(found) + " loaded"
+	if total > found {
+		loaded = fmt.Sprintf("%s of about %s loaded", mangafireThousands(found), mangafireThousands(total))
+	}
+	reason := "MangaFire showed fewer entries than it counts"
+	if stalled {
+		reason = "MangaFire stopped responding"
+	}
+	return fmt.Sprintf("%s, so this list is incomplete (%s).", reason, loaded)
+}
+
+// mangafireThousands formats n as 7,266.
+func mangafireThousands(n int) string {
+	s := fmt.Sprint(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+func (l *mangafireLister) listChapters(ctx context.Context) error {
+	v, first, ok, err := l.openTab(ctx, "chapter")
+	if err != nil || !ok {
+		return err
+	}
+	v, first, langErr := l.showAllLanguages(ctx, v, first)
+	if langErr != nil && !errors.Is(langErr, errMangafireStalled) {
+		return langErr
+	}
+	types, err := l.options(ctx, mangafireType)
+	if err != nil && !errors.Is(err, errMangafireStalled) {
+		return err
+	}
+	all := mangafireAll(types)
+	if all != "" && first.Type != all {
+		if v, first, err = l.choose(ctx, v, mangafireType, all); err != nil {
+			return err
+		}
+	}
+	total, first, err := l.count(ctx, v, first)
+	if err != nil {
+		return err
+	}
+	l.total += total
+
+	// The rows do not say whether they are official, only the filter does.
+	filters := []struct{ option, typ string }{{"Official", TypeOfficial}, {"Unofficial", TypeUnofficial}}
+	hasFilters := all != ""
+	for _, f := range filters {
+		hasFilters = hasFilters && slices.ContainsFunc(types, func(o mangafireOption) bool { return o.Name == f.option })
+	}
+	if !hasFilters {
+		if err := l.readPages(ctx, v, "", first, 0); err != nil {
+			return err
+		}
+		return langErr
+	}
+	for _, f := range filters {
+		var list mangafireList
+		v, list, err = l.choose(ctx, v, mangafireType, f.option)
+		if errors.Is(err, errMangafireStalled) {
+			break // the pass over all types below lists the rest
+		}
+		if err != nil {
+			return err
+		}
+		if err := l.readPages(ctx, v, f.typ, list, 0); err != nil {
+			return err
+		}
+	}
+	if total > 0 && len(l.chapters) >= total {
+		return langErr
+	}
+	if v, first, err = l.choose(ctx, v, mangafireType, all); err != nil {
+		return err
+	}
+	if err := l.readPages(ctx, v, "", first, total); err != nil {
+		return err
+	}
+	return langErr
+}
+
+func (l *mangafireLister) listVolumes(ctx context.Context) error {
+	v, first, ok, err := l.openTab(ctx, "volume")
+	if err != nil || !ok {
+		return err
+	}
+	// The tab starts on one language, usually English.
+	v, first, langErr := l.showAllLanguages(ctx, v, first)
+	if langErr != nil && !errors.Is(langErr, errMangafireStalled) {
+		return langErr
+	}
+	total, first, err := l.count(ctx, v, first)
+	if err != nil {
+		return err
+	}
+	l.total += total
+	if err := l.readPages(ctx, v, "", first, 0); err != nil {
+		return err
+	}
+	return langErr
+}
+
+// openTab shows the chapter or volume list. ok is false if the series has none.
+func (l *mangafireLister) openTab(ctx context.Context, kind string) (v mangafireView, list mangafireList, ok bool, err error) {
+	v = mangafireView{kind: kind}
+	other := mangafireView{kind: "volume"}
+	if kind == "volume" {
+		other.kind = "chapter"
+	}
+	ok, err = browser.Eval[bool](l.p, fmt.Sprintf(`(() => {
+		%s
+		return Boolean(tab(%q) || root.querySelector(%q))
+	})()`, mangafireHelpersJS, kind, mangafireRows(kind)))
+	if err != nil || !ok {
+		return v, list, false, err
+	}
+	list, err = l.turn(ctx, v, mangafireTabJS(kind), other, mangafireTabJS(other.kind))
+	if err == nil {
+		list, err = l.firstPage(ctx, v, list)
+	}
+	v.language, v.typ = list.Language, list.Type
+	return v, list, true, err
+}
+
+// showAllLanguages switches the open list to every language and remembers the
+// language names. If the switch fails it returns the list as it was, along
+// with errMangafireStalled.
+func (l *mangafireLister) showAllLanguages(ctx context.Context, v mangafireView, list mangafireList) (mangafireView, mangafireList, error) {
+	options, err := l.options(ctx, mangafireLanguage)
+	if errors.Is(err, errMangafireStalled) && strings.HasPrefix(list.Language, "All ") {
+		return v, list, nil // only the language names are missing
+	}
+	if err != nil {
+		return v, list, err
+	}
+	for _, o := range options {
+		if o.Flag != "" {
+			l.langs[o.Flag] = o.Name
+		}
+	}
+	all := mangafireAll(options)
+	if all == "" || all == list.Language {
+		return v, list, nil
+	}
+	allView, allList, err := l.choose(ctx, v, mangafireLanguage, all)
+	if err != nil {
+		return v, list, err
+	}
+	return allView, allList, nil
+}
+
+// count works out how many entries the open list has from its last page, and
+// returns to the first one. The total is 0 if the last page does not load.
+func (l *mangafireLister) count(ctx context.Context, v mangafireView, first mangafireList) (int, mangafireList, error) {
+	if !first.more() {
+		return len(first.Items), first, nil
+	}
+	to, back := v, v
+	to.notPage = first.Page
+	back.page = first.Page
+	total := 0
+	last, err := l.turn(ctx, to, mangafireLastPageJS, back, mangafirePageJS(first.Page))
+	if err == nil {
+		total = (last.Page-1)*len(first.Items) + len(last.Items)
+	} else if !errors.Is(err, errMangafireStalled) {
+		return 0, first, err
+	}
+	first, err = l.do(ctx, back, mangafirePageJS(first.Page))
+	return total, first, err
+}
+
+// readPages adds the entries of every page from list on, labelled typ. It
+// stops early once it has found enough chapters, if enough is not 0.
+func (l *mangafireLister) readPages(ctx context.Context, v mangafireView, typ string, list mangafireList, enough int) error {
+	for {
+		l.add(ctx, v.kind, typ, list.Items)
+		if !list.more() || enough > 0 && len(l.chapters) >= enough {
+			return nil
+		}
+		if list.Page >= mangafireMaxPages {
+			return errMangafireStalled
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		to, back := v, v
+		to.page = list.Page + 1
+		back.page = list.Page
+		next, err := l.turn(ctx, to, mangafirePageJS(to.page), back, mangafirePageJS(back.page))
+		if err != nil {
+			return err
+		}
+		list = next
+	}
+}
+
+// add keeps the entries not seen before and reports them.
+func (l *mangafireLister) add(ctx context.Context, kind, typ string, raw []mangafireRawItem) {
 	var items []SeriesItem
-	extractJS := mangafireExtractPageJS(itemsExpr, firstSelector)
-
-	for pageNum := 1; pageNum <= mangafireMaxPages; pageNum++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	for _, r := range raw {
+		if l.seen[r.URL] {
+			continue
 		}
-		raw, err := browser.Eval[mangafireRawPage](p, extractJS)
+		l.seen[r.URL] = true
+		lang := l.lang(r.Flag)
+		items = append(items, SeriesItem{
+			Kind:     kind,
+			Number:   mangafireNumRe.FindString(r.Label),
+			Label:    r.Label,
+			Title:    r.Title,
+			Lang:     lang.code,
+			Language: lang.name,
+			Type:     typ,
+			URL:      r.URL,
+		})
+	}
+	if len(items) == 0 {
+		return
+	}
+	if kind == "volume" {
+		l.volumes = append(l.volumes, items...)
+	} else {
+		l.chapters = append(l.chapters, items...)
+	}
+	// The site may add entries, or never have shown its last page.
+	total := max(l.total, len(l.chapters)+len(l.volumes))
+	ReportSeries(ctx, SeriesUpdate{Title: l.title, Items: items, Total: total})
+	l.title = ""
+}
+
+// lang returns the language of a flag icon, by its name on the page if known.
+func (l *mangafireLister) lang(flag string) mangafireLang {
+	if flag == "" {
+		return mangafireLang{}
+	}
+	lang, ok := mangafireLangs[flag]
+	if !ok {
+		lang = mangafireLang{flag, strings.ToUpper(flag)}
+	}
+	if name := l.langs[flag]; name != "" {
+		lang.name = name
+	}
+	return lang
+}
+
+// options lists what the dropdown called name offers, or nothing if the page
+// has no such dropdown. It is errMangafireStalled if the menu does not open.
+func (l *mangafireLister) options(ctx context.Context, name string) ([]mangafireOption, error) {
+	options, err := browser.Eval[[]mangafireOption](l.p, fmt.Sprintf(`(async () => {
+		%s
+		const name = %q
+		if (!dropdown(name)) return null
+		const options = (await open(name)).map((o) => ({ name: optionName(o), flag: flag(o) }))
+		if (listbox(name)) dropdown(name).click()
+		return options
+	})()`, mangafireHelpersJS, name))
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the %s filter: %w", strings.ToLower(name), err)
+	}
+	if options != nil && len(options) == 0 {
+		return nil, errMangafireStalled
+	}
+	return options, nil
+}
+
+// choose picks option in the dropdown called name and returns the first page
+// of the new list. The view returned is the one showing, also after an error.
+func (l *mangafireLister) choose(ctx context.Context, v mangafireView, name, option string) (mangafireView, mangafireList, error) {
+	to, before := v, v.typ
+	if name == mangafireLanguage {
+		before = v.language
+		to.language = option
+	} else {
+		to.typ = option
+	}
+	list, err := l.turn(ctx, to, mangafireChooseJS(name, option), v, mangafireChooseJS(name, before))
+	if err != nil {
+		return v, list, err
+	}
+	list, err = l.firstPage(ctx, to, list)
+	return to, list, err
+}
+
+// firstPage goes back to page 1 if the site kept another page number.
+func (l *mangafireLister) firstPage(ctx context.Context, v mangafireView, list mangafireList) (mangafireList, error) {
+	if list.Page == 1 {
+		return list, nil
+	}
+	to, back := v, v
+	to.page = 1
+	back.page = list.Page
+	return l.turn(ctx, to, mangafirePageJS(1), back, mangafirePageJS(list.Page))
+}
+
+// turn runs action and returns the list it leads to, trying twice. The site
+// ignores a second click on a page or filter that failed to load, so undo
+// first returns to back.
+func (l *mangafireLister) turn(ctx context.Context, to mangafireView, action string, back mangafireView, undo string) (mangafireList, error) {
+	for try := 1; ; try++ {
+		list, err := l.do(ctx, to, action)
+		if !errors.Is(err, errMangafireStalled) {
+			return list, err
+		}
+		if _, backErr := l.do(ctx, back, undo); backErr != nil {
+			return list, backErr
+		}
+		if try == 2 {
+			return list, err
+		}
+		if err := mangafireSleep(ctx, mangafireRetryPause); err != nil {
+			return list, err
+		}
+	}
+}
+
+// do runs action and waits for the list v describes. The error is
+// errMangafireStalled if it does not appear.
+func (l *mangafireLister) do(ctx context.Context, v mangafireView, action string) (mangafireList, error) {
+	deadline := time.Now().Add(mangafirePageTimeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return mangafireList{}, err
+		}
+		wait := max(min(mangafireListWait, time.Until(deadline)), 0)
+		list, err := browser.Eval[mangafireList](l.p, mangafireReadJS(v, action, wait))
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return mangafireList{}, ctx.Err()
 			}
-			return nil, fmt.Errorf("extract %s page %d: %w", kind, pageNum, err)
+			return mangafireList{}, fmt.Errorf("read the %s list: %w", v.kind, err)
 		}
-		for _, r := range raw.Items {
-			if r.URL == "" || seen[r.URL] {
-				continue
+		switch {
+		case list.State == "ready" || list.State == "empty":
+			return list, nil
+		case list.State != "loading" || !time.Now().Before(deadline):
+			return mangafireList{}, errMangafireStalled
+		}
+		action = "" // it has run
+	}
+}
+
+func mangafireRows(kind string) string {
+	if kind == "volume" {
+		return "a.card.volume-card"
+	}
+	return "div.chapters__list > div.chapter"
+}
+
+// mangafireHelpersJS finds the controls around the lists.
+const mangafireHelpersJS = `
+	const root = document.querySelector('section.chapters') || document.body
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+	const tab = (kind) => [...root.querySelectorAll('.section-tabs button[role="tab"]')]
+		.find((b) => b.textContent.trim().toLowerCase().startsWith(kind))
+	const dropdown = (name) => [...root.querySelectorAll('button[aria-label]')]
+		.find((b) => b.getAttribute('aria-label').startsWith(name + ': '))
+	const chosen = (name) => (dropdown(name)?.getAttribute('aria-label') || '').slice(name.length + 2)
+	const listbox = (name) => (dropdown(name)?.closest('.dropdown') || root).querySelector('[role="listbox"]')
+	const flag = (el) => (el?.querySelector('img.flag')?.src || '').split('/').pop().split('.')[0].toLowerCase()
+	const optionName = (o) => (o.querySelector('.dropdown__option-name') || o).textContent.trim()
+	const open = async (name) => {
+		if (!dropdown(name)) return []
+		if (!listbox(name)) dropdown(name).click()
+		for (let i = 0; i < 100; i++) {
+			const options = [...(listbox(name)?.querySelectorAll('button[role="option"]') || [])]
+			if (options.length) return options
+			await sleep(20)
+		}
+		return []
+	}
+	const pager = () => root.querySelector('nav.pagination')
+	const arrow = (label) => pager()?.querySelector('button[aria-label="' + label + '"]:not(:disabled)')
+	const numbers = () => [...(pager()?.querySelectorAll('button.pagination__page') || [])]
+		.filter((b) => /^\d+$/.test(b.textContent.trim()))
+	const number = (b) => Number(b.textContent.trim())
+	const current = () => numbers().find((b) => b.getAttribute('aria-current') === 'page')
+`
+
+// The functions below return the body of a page function that uses one
+// control and returns false if it is not there.
+
+func mangafireTabJS(kind string) string {
+	return fmt.Sprintf(`
+		const button = tab(%q)
+		if (button && button.getAttribute('aria-selected') !== 'true') button.click()
+		return Boolean(button || root.querySelector(%q))`, kind, mangafireRows(kind))
+}
+
+func mangafireChooseJS(name, option string) string {
+	return fmt.Sprintf(`
+		if (chosen(%q) === %q) return true
+		const option = (await open(%q)).find((o) => optionName(o) === %q)
+		if (!option) return false
+		// The menu reacts to the press, not to a click.
+		option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+		return true`, name, option, name, option)
+}
+
+// mangafirePageJS goes to page n, which must be the first page or next to the
+// current one: the pager only shows five numbers.
+func mangafirePageJS(n int) string {
+	return fmt.Sprintf(`
+		const n = %d
+		if (n === 1 && !pager()) return true
+		const active = current()
+		const button = numbers().find((b) => number(b) === n)
+			|| (n === 1 && arrow('First page'))
+			|| (active && number(active) + 1 === n && arrow('Next page'))
+		button?.click()
+		return Boolean(button)`, n)
+}
+
+const mangafireLastPageJS = `
+		const button = arrow('Last page') || numbers().at(-1)
+		button?.click()
+		return Boolean(button)`
+
+// mangafireReadJS runs action and reads the list once it is the one v
+// describes. The rows and the state are read in one go, because the site
+// keeps showing the old rows, under the new filter, until the new ones arrive
+// or for good if the request fails. Only a "--loading" class marks them.
+func mangafireReadJS(v mangafireView, action string, wait time.Duration) string {
+	return fmt.Sprintf(`(async () => {
+		%s
+		const action = async () => {%s
+		}
+		if (await action() === false) return { state: 'missing' }
+		const want = { language: %q, type: %q, page: %d, notPage: %d }
+		const volumes = %t
+		const read = () => {
+			const chapterList = root.querySelector('div.chapters__list')
+			const grid = root.querySelector('.card-grid')
+			const list = volumes ? grid : chapterList
+			const rows = [...root.querySelectorAll(%q)]
+			const active = current()
+			const out = {
+				state: 'loading',
+				items: [],
+				page: active ? number(active) : 1,
+				lastPage: Math.max(1, ...numbers().map(number)),
+				hasNext: Boolean(arrow('Next page')),
+				language: chosen('Language'),
+				type: chosen('Chapter type'),
 			}
-			seen[r.URL] = true
-			items = append(items, SeriesItem{
-				Kind:   kind,
-				Number: mangafireNumRe.FindString(r.Label),
-				Label:  r.Label,
-				Title:  r.Title,
-				URL:    r.URL,
+			if (volumes ? chapterList : root.querySelector('a.card.volume-card')) return out // the other tab
+			if (root.querySelector('.card--placeholder, .chapters__language-placeholder')) return out
+			if (list?.getAttribute('aria-busy') === 'true') return out
+			if (list && [...list.classList].some((c) => c.endsWith('--loading'))) return { ...out, state: 'failed' }
+			if (want.language && out.language !== want.language) return out
+			if (want.type && out.type !== want.type) return out
+			if (want.page && out.page !== want.page) return out
+			if (want.notPage && out.page === want.notPage) return out
+			if (!rows.length) return { ...out, state: 'empty' }
+			// Without a flag on the row, the list holds the chosen language.
+			const listFlag = flag(dropdown('Language'))
+			out.items = rows.flatMap((row) => {
+				const a = volumes ? row : row.querySelector('a.chapter__num')
+				if (!a?.href) return []
+				const label = a.querySelector(volumes ? '.card__title' : '.chapter__label')
+				return [{
+					url: a.href,
+					label: (label || a).textContent.trim(),
+					title: volumes ? '' : (row.querySelector('.chapter__name')?.textContent || '').trim(),
+					flag: flag(row) || listFlag,
+				}]
 			})
+			return { ...out, state: 'ready' }
 		}
-
-		clicked, err := browser.Eval[bool](p, mangafireClickNextPageJS(pageNum))
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+		const deadline = Date.now() + %d
+		let last = '', since = 0
+		while (true) {
+			const list = read()
+			if (list.state === 'ready') return list
+			if (list.state !== last) {
+				last = list.state
+				since = Date.now()
 			}
-			return nil, fmt.Errorf("advance %s pagination from page %d: %w", kind, pageNum, err)
+			// Either can show for a moment while the page changes.
+			if (list.state !== 'loading' && Date.now() - since >= 400) return list
+			if (Date.now() >= deadline) return { ...list, state: 'loading' }
+			await sleep(25)
 		}
-		if !clicked {
-			break
-		}
-
-		changed, err := mangafireWaitPageChange(ctx, p, firstSelector, raw.FirstHref, raw.ActivePage, mangafirePageTimeout)
-		if err != nil {
-			return nil, err
-		}
-		if !changed {
-			break
-		}
-	}
-	return items, nil
-}
-
-func mangafireNavStateJS(firstSelector string) string {
-	return fmt.Sprintf(`(() => {
-		const firstHref = document.querySelector(%q)?.href || ''
-		const nav = document.querySelector('section.chapters nav.pagination') || document.querySelector('nav.pagination')
-		const active = nav ? [...nav.querySelectorAll('button.pagination__page')].find((b) =>
-			b.getAttribute('aria-current') === 'page' ||
-			b.getAttribute('aria-current') === 'true' ||
-			[...b.classList].some((c) => c.includes('active')) ||
-			b.disabled
-		) : null
-		return { firstHref, activePage: active ? active.textContent.trim() : '' }
-	})()`, firstSelector)
-}
-
-func mangafireExtractPageJS(itemsExpr, firstSelector string) string {
-	return fmt.Sprintf(`(() => {
-		const items = (%s)
-		const navState = %s
-		return { items, firstHref: navState.firstHref, activePage: navState.activePage }
-	})()`, itemsExpr, mangafireNavStateJS(firstSelector))
-}
-
-func mangafireClickNextPageJS(pageNum int) string {
-	return fmt.Sprintf(`(() => {
-		const nav = document.querySelector('section.chapters nav.pagination') || document.querySelector('nav.pagination')
-		if (!nav) return false
-		const isEnabled = (el) => el && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !el.classList.contains('disabled')
-		const pages = [...nav.querySelectorAll('button.pagination__page')]
-		const targetText = String(%d)
-		let nextBtn = pages.find((b) => b.textContent.trim() === targetText && isEnabled(b))
-		if (!nextBtn) {
-			const isActive = (b) =>
-				b.getAttribute('aria-current') === 'page' ||
-				b.getAttribute('aria-current') === 'true' ||
-				[...b.classList].some((c) => c.includes('active')) ||
-				b.disabled
-			let activeIdx = pages.findIndex(isActive)
-			if (activeIdx < 0) {
-				const curText = String(%d)
-				activeIdx = pages.findIndex((b) => b.textContent.trim() === curText)
-			}
-			if (activeIdx >= 0) {
-				const activeBtn = pages[activeIdx]
-				const sib = activeBtn.nextElementSibling
-				if (sib && sib.tagName === 'BUTTON' && isEnabled(sib)) {
-					const txt = sib.textContent.trim()
-					const isNextArrow = txt !== '' || sib.matches('[aria-label*="next" i], .pagination__next, [rel="next"]')
-					if (isNextArrow) nextBtn = sib
-				}
-				if (!nextBtn) {
-					const arrows = [...nav.querySelectorAll('button.pagination__next, button[aria-label*="next" i]')]
-					nextBtn = arrows.find((b) => isEnabled(b) && (activeBtn.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
-				}
-			}
-		}
-		if (!nextBtn) return false
-		nextBtn.click()
-		return true
-	})()`, pageNum+1, pageNum)
-}
-
-func mangafireWaitPageChange(ctx context.Context, p *browser.Page, firstSelector, prevFirstHref, prevActivePage string, timeout time.Duration) (bool, error) {
-	stateJS := mangafireNavStateJS(firstSelector)
-
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		state, err := browser.Eval[mangafireNavState](p, stateJS)
-		if err != nil {
-			if ctx.Err() != nil {
-				return false, ctx.Err()
-			}
-			return false, err
-		}
-		if (state.FirstHref != "" && state.FirstHref != prevFirstHref) ||
-			(prevActivePage != "" && state.ActivePage != "" && state.ActivePage != prevActivePage) {
-			return true, nil
-		}
-		if time.Now().After(deadline) {
-			return false, nil
-		}
-		if err := mangafireSleep(ctx, mangafirePollInterval); err != nil {
-			return false, err
-		}
-	}
-}
-
-func mangafireWaitSelector(ctx context.Context, p *browser.Page, selector string, timeout time.Duration) error {
-	checkJS := fmt.Sprintf(`Boolean(document.querySelector(%q))`, selector)
-	deadline := time.Now().Add(timeout)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		found, err := browser.Eval[bool](p, checkJS)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
-		if found || time.Now().After(deadline) {
-			return nil
-		}
-		if err := mangafireSleep(ctx, mangafirePollInterval); err != nil {
-			return err
-		}
-	}
-}
-
-func mangafireWaitVolumes(ctx context.Context, p *browser.Page, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	lastPanelHTML := ""
-	stableCount := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		state, err := browser.Eval[mangafireVolumesState](p, `(() => {
-			const panel = document.querySelector('.chapters__panel')
-			return {
-				hasVolumeCard: Boolean(document.querySelector('a.card.volume-card')),
-				hasChapters: Boolean(document.querySelector('div.chapters__list')),
-				hasPanel: Boolean(panel),
-				panelHTML: panel ? panel.innerHTML : '',
-			}
-		})()`)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return err
-		}
-		if state.HasVolumeCard {
-			return nil
-		}
-		if !state.HasChapters && state.HasPanel {
-			if state.PanelHTML == lastPanelHTML {
-				stableCount++
-			} else {
-				lastPanelHTML = state.PanelHTML
-				stableCount = 0
-			}
-			if stableCount >= 4 {
-				return nil
-			}
-		} else {
-			stableCount = 0
-		}
-		if time.Now().After(deadline) {
-			return nil
-		}
-		if err := mangafireSleep(ctx, mangafirePollInterval); err != nil {
-			return err
-		}
-	}
+	})()`, mangafireHelpersJS, action, v.language, v.typ, v.page, v.notPage, v.kind == "volume",
+		mangafireRows(v.kind), wait.Milliseconds())
 }
 
 func mangafireSleep(ctx context.Context, d time.Duration) error {
